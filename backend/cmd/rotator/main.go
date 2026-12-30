@@ -16,6 +16,7 @@ import (
 
 	"rotator/backend/internal/api"
 	"rotator/backend/internal/api/handler"
+	"rotator/backend/internal/api/sse"
 	"rotator/backend/internal/config"
 	"rotator/backend/internal/domain"
 	"rotator/backend/internal/egress"
@@ -117,8 +118,26 @@ func run() error {
 	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
 
+	eventBus := observability.NewEventBus()
+	hub, err := sse.NewHub(eventBus, sse.Options{})
+	if err != nil {
+		return err
+	}
+	defer hub.Close()
+	sseHandler := sse.NewHandler(hub, sse.HandlerOptions{})
+	stopHubWatch := make(chan struct{})
+	defer close(stopHubWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			hub.Close()
+		case <-stopHubWatch:
+		}
+	}()
+
 	server, err := api.NewServer(":"+strconv.Itoa(cfg.Port), api.Routes{
 		GetStatus:      statusHandler.Get,
+		StreamEvents:   sseHandler.ServeHTTP,
 		ListBurnedIPs:  burnedHandler.List,
 		PurgeBurnedIPs: burnedHandler.DeleteAll,
 		GetBurnedIP:    burnedHandler.Get,

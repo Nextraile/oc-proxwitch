@@ -20,6 +20,7 @@ import (
 	"rotator/backend/internal/api/handler"
 	"rotator/backend/internal/api/jsonapi"
 	"rotator/backend/internal/api/openapi"
+	"rotator/backend/internal/api/sse"
 	"rotator/backend/internal/domain"
 	"rotator/backend/internal/observability"
 	"rotator/backend/internal/observability/metrics"
@@ -115,9 +116,17 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: now})
 	rotationHandler := handler.NewRotationHandler(engine, repo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
+	eventBus := observability.NewEventBus()
+	hub, err := sse.NewHub(eventBus, sse.Options{})
+	if err != nil {
+		t.Fatalf("sse.NewHub() error = %v", err)
+	}
+	t.Cleanup(hub.Close)
+	sseHandler := sse.NewHandler(hub, sse.HandlerOptions{})
 
 	router, err := api.NewRouter(api.Routes{
 		GetStatus:      statusHandler.Get,
+		StreamEvents:   sseHandler.ServeHTTP,
 		ListBurnedIPs:  burnedHandler.List,
 		PurgeBurnedIPs: burnedHandler.DeleteAll,
 		GetBurnedIP:    burnedHandler.Get,
