@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"rotator/backend/internal/domain"
 )
@@ -63,10 +64,24 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	}, nil
 }
 
+// TriggerOptions configures a rotation job.
+type TriggerOptions struct {
+	Trigger domain.Trigger
+	Note    string
+}
+
 // Trigger starts an asynchronous rotation job, or returns ErrRotationInProgress (R4).
 func (e *Engine) Trigger(ctx context.Context, trigger domain.Trigger) (domain.Rotation, error) {
-	if !trigger.Valid() {
+	return e.TriggerWithOptions(ctx, TriggerOptions{Trigger: trigger})
+}
+
+// TriggerWithOptions starts an asynchronous rotation job with optional audit metadata.
+func (e *Engine) TriggerWithOptions(ctx context.Context, opts TriggerOptions) (domain.Rotation, error) {
+	if !opts.Trigger.Valid() {
 		return domain.Rotation{}, domain.ErrInvalidTrigger
+	}
+	if utf8.RuneCountInString(opts.Note) > 500 {
+		return domain.Rotation{}, domain.ErrNoteTooLong
 	}
 	id, err := newUUID()
 	if err != nil {
@@ -82,10 +97,11 @@ func (e *Engine) Trigger(ctx context.Context, trigger domain.Trigger) (domain.Ro
 	}
 	rot := domain.Rotation{
 		ID:             id,
-		Trigger:        trigger,
+		Trigger:        opts.Trigger,
 		Status:         domain.RotationStatusPending,
 		ActiveIPBefore: cloneIP(e.activeIP),
 		StartedAt:      now,
+		Note:           opts.Note,
 	}
 	jobCtx := context.WithoutCancel(ctx)
 	if err := e.store.Insert(jobCtx, rot); err != nil {
@@ -98,6 +114,23 @@ func (e *Engine) Trigger(ctx context.Context, trigger domain.Trigger) (domain.Ro
 
 	go e.run(jobCtx, j)
 	return rot, nil
+}
+
+// CurrentRotationID returns the active rotation job ID, or empty when idle.
+func (e *Engine) CurrentRotationID() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active == nil {
+		return ""
+	}
+	return e.active.id
+}
+
+// ActiveIP returns the current active IP, or nil before the first successful rotation (R18).
+func (e *Engine) ActiveIP() *domain.IP {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return cloneIP(e.activeIP)
 }
 
 // WaitForCompletion waits for a rotation, returning context.DeadlineExceeded after timeout (R17).

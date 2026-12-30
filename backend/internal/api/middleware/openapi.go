@@ -7,11 +7,16 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/getkin/kin-openapi/openapi3filter"
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
 
 	"rotator/backend/internal/api/jsonapi"
 	"rotator/backend/internal/api/openapi"
 )
+
+func init() {
+	openapi3filter.RegisterBodyDecoder(jsonapi.MediaType, openapi3filter.JSONBodyDecoder)
+}
 
 // OpenAPIValidator returns request validation middleware generated from the
 // embedded api/openapi.yaml specification.

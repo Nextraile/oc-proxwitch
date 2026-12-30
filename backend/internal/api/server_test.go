@@ -1,0 +1,74 @@
+package api
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestServerServeGracefulShutdown(t *testing.T) {
+	ok := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}
+	routes := Routes{
+		GetStatus:      ok,
+		ListBurnedIPs:  ok,
+		PurgeBurnedIPs: ok,
+		GetBurnedIP:    ok,
+		PurgeBurnedIP:  ok,
+		ListRotations:  ok,
+		CreateRotation: ok,
+		GetRotation:    ok,
+		GetMetrics:     ok,
+		GetHealth:      ok,
+	}
+	server, err := NewServer("127.0.0.1:0", routes, Options{
+		AllowedOrigins: []string{"http://localhost:5173"},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Serve(ctx, ln) }()
+
+	client := &http.Client{Timeout: time.Second}
+	var resp *http.Response
+	deadline := time.Now().Add(time.Second)
+	for {
+		resp, err = client.Get("http://" + ln.Addr().String() + "/health")
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /health error = %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /health status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Serve() after cancel error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve() did not shut down after context cancellation")
+	}
+}
