@@ -36,36 +36,50 @@ make dev-backend
 make dev-frontend
 ```
 
-- Dashboard: <http://localhost:5173>
-- Backend API: <http://localhost:8787> (`/health`, `/metrics`, `/api/v1/...`)
+- Dashboard: <http://localhost:5173> (default `FRONTEND_PORT`)
+- Backend API: <http://localhost:8787> (`/health`, `/metrics`, `/api/v1/...`; default `ROTATOR_PORT`)
 
-Defaults match [`.env.example`](.env.example). The backend reads process
-environment variables directly; it does not auto-load a `.env` file. Export
-variables in your shell to override defaults.
+Defaults match [`.env.example`](.env.example). `make dev-backend` safely loads
+repo-root `.env` if present (values are parsed literally; shell commands are
+not executed). Direct `go run ./cmd/rotator` reads process environment only.
+`make dev-frontend` also reads repo-root `.env` for `ROTATOR_PORT`,
+`FRONTEND_PORT`, and proxy settings. Export variables in your shell to
+override `.env` values.
 
 ### Docker Compose
 
+Compose resolves its default `.env` from `docker/`, so from the repo root pass
+the repo-root `.env` explicitly for interpolation; without a `.env` file, omit
+`--env-file` to use defaults:
+
 ```bash
-cd docker
-docker compose up --build
+# With repo-root .env
+docker compose --env-file .env -f docker/docker-compose.yml up --build
+
+# Without .env (defaults: backend :8787, frontend :5173)
+docker compose -f docker/docker-compose.yml up --build
 ```
 
-- Dashboard: <http://localhost:5173>
-- Backend health: <http://localhost:8787/health>
+- Dashboard: <http://localhost:5173> (`FRONTEND_PORT`)
+- Backend health: <http://localhost:8787/health> (`ROTATOR_PORT`)
 
-Compose builds the backend and frontend separately, serves the frontend build
-on `:5173` with `VITE_API_BASE_URL=http://localhost:8787`, and allows
-`http://localhost:5173` through backend CORS. It loads defaults from
-`.env.example` plus an optional repo-root `.env`, and persists SQLite data in
-the named volume `rotator-data`. Stop with `docker compose down`.
+Compose builds the backend and frontend separately. Backend port mapping,
+container port, and healthcheck follow `ROTATOR_PORT` (default `8787`);
+backend env comes from `.env.example` plus an optional repo-root `.env`.
+Frontend port mapping and preview server follow `FRONTEND_PORT` (default
+`5173`); its build uses `VITE_API_BASE_URL` when set, otherwise
+`http://localhost:<ROTATOR_PORT>`. Backend CORS allows
+`CORS_ALLOWED_ORIGINS` (`http://localhost:5173` by default), and SQLite data
+persists in the named volume `rotator-data`. Stop with
+`docker compose -f docker/docker-compose.yml down`.
 
 ## Development commands
 
 | Command | Purpose |
 | :--- | :--- |
 | `make install` | Download Go modules and install frontend packages |
-| `make dev-backend` | Run backend on `:8787` |
-| `make dev-frontend` | Run Vite dev server on `:5173` (proxies `/api` to `:8787`) |
+| `make dev-backend` | Run backend on `ROTATOR_PORT` (default `8787`), loading repo-root `.env` |
+| `make dev-frontend` | Run Vite on `FRONTEND_PORT` (default `5173`), proxying `/api` to backend port |
 | `make test` | Run backend Go tests and frontend Vitest suite |
 | `make build` | Build backend binary and frontend static assets |
 | `make lint` | Run backend golangci-lint and frontend ESLint/Prettier |
@@ -100,17 +114,20 @@ below mirror [`.env.example`](.env.example).
 | `TTL_TLS_FAILED` | `600` | TTL for `tls_failed` burns, in seconds (10 minutes) |
 | `TTL_TIMEOUT` | `120` | TTL for `timeout` burns, in seconds (2 minutes) |
 | `TTL_MANUAL` | `86400` | TTL for `manual` burns, in seconds (24 hours) |
+| `FRONTEND_PORT` | `5173` | Vite dev/preview server port (also used by Docker Compose) |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated allowed origins for separate frontend deployment (D10) |
 | `BURN_PURGE_INTERVAL_SECONDS` | `60` | Interval for automatic burn-list purge ticker, in seconds |
 
-Frontend builds also read `VITE_API_BASE_URL` (default empty, using relative
-`/api` through the Vite dev proxy; the Docker build defaults it to
-`http://localhost:8787`).
+Frontend dev/build also reads `VITE_API_PROXY_TARGET` (optional Vite `/api`
+proxy target override; default `http://localhost:${ROTATOR_PORT}`) and
+`VITE_API_BASE_URL` (default empty, using relative `/api` through the Vite dev
+proxy; the Docker build defaults it to `http://localhost:${ROTATOR_PORT}`
+unless explicitly set).
 
 ## API and dashboard
 
-The dashboard at `:5173` shows the active IP, burn list with live TTL
-countdown, recent rotations, and actions to rotate or purge.
+The dashboard (`FRONTEND_PORT`, default `5173`) shows the active IP, burn list
+with live TTL countdown, recent rotations, and actions to rotate or purge.
 
 The HTTP contract is [`api/openapi.yaml`](api/openapi.yaml):
 
@@ -146,18 +163,22 @@ use `VITE_API_BASE_URL` plus backend CORS.
 
 ## Troubleshooting
 
-**Port already in use (`8787` or `5173`):** stop the conflicting process. Vite
-uses `strictPort`; change `ROTATOR_PORT` and the matching client/proxy target
-if the backend port must differ.
+**Port already in use (`ROTATOR_PORT` or `FRONTEND_PORT`):** stop the
+conflicting process. Vite uses `strictPort`; adjust `ROTATOR_PORT` and/or
+`FRONTEND_PORT` in the environment (and `VITE_API_PROXY_TARGET` if overriding
+the backend target).
 
-**Dashboard cannot reach backend:** local Vite development expects the backend
-on `:8787`. Docker builds use `VITE_API_BASE_URL=http://localhost:8787`; when
-frontend and backend are separate origins, ensure `CORS_ALLOWED_ORIGINS`
-includes the dashboard origin (`http://localhost:5173` by default).
+**Dashboard cannot reach backend:** local Vite development derives the `/api`
+proxy target from `ROTATOR_PORT` (override with `VITE_API_PROXY_TARGET`).
+Docker builds derive `VITE_API_BASE_URL` from `ROTATOR_PORT` unless explicitly
+set. For separate origins, ensure `CORS_ALLOWED_ORIGINS` includes the
+dashboard origin (`http://localhost:5173` or the configured frontend origin).
 
-**Docker stack fails or stays unhealthy:** confirm the daemon is running with
-`docker info`, inspect `docker compose logs -f`, and check for host port
-conflicts on `8787`/`5173`. Data persists in the `rotator-data` volume.
+**Docker stack fails or stays unhealthy:** run Compose from the repo root and
+pass `--env-file .env` (omit it if no `.env` exists) so `.env` values apply to
+port interpolation; confirm the daemon with `docker info`, inspect
+`docker compose logs -f`, and check `ROTATOR_PORT`/`FRONTEND_PORT` conflicts.
+Data persists in `rotator-data`.
 
 **`warp-cli` missing or rotation fails:** ensure `warp-cli` is on `PATH` and
 `WARP_ROTATE_COMMAND` is valid, or switch to `EGRESS_SOURCE=manual` with a
