@@ -2,10 +2,13 @@
 check-docs:
 	./scripts/check-docs.sh
 
-.PHONY: install dev-backend dev-frontend test lint-spec build
+.PHONY: install dev-backend dev-frontend test lint-spec build generate
 install:
 	cd backend && go mod download
 	cd frontend && npm install
+
+generate:
+	cd backend && go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0 -config oapi-codegen.yaml ../api/openapi.yaml
 
 dev-backend:
 	cd backend && go run ./cmd/rotator
