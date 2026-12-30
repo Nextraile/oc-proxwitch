@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -18,6 +19,7 @@ func TestServerServeGracefulShutdown(t *testing.T) {
 	}
 	routes := Routes{
 		GetStatus:      ok,
+		StreamEvents:   ok,
 		ListBurnedIPs:  ok,
 		PurgeBurnedIPs: ok,
 		GetBurnedIP:    ok,
@@ -70,5 +72,37 @@ func TestServerServeGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve() did not shut down after context cancellation")
+	}
+}
+
+func TestRouterWiresEventsRoute(t *testing.T) {
+	noop := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	streamEvents := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("stream"))
+	}
+	router, err := NewRouter(Routes{
+		GetStatus:      noop,
+		StreamEvents:   streamEvents,
+		ListBurnedIPs:  noop,
+		PurgeBurnedIPs: noop,
+		GetBurnedIP:    noop,
+		PurgeBurnedIP:  noop,
+		ListRotations:  noop,
+		CreateRotation: noop,
+		GetRotation:    noop,
+		GetMetrics:     noop,
+		GetHealth:      noop,
+	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/events", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "stream" {
+		t.Fatalf("events route response = %d %q, want 200 stream", rec.Code, rec.Body.String())
 	}
 }
