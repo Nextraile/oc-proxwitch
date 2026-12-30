@@ -233,5 +233,10 @@ __marimo__/
 node_modules/
 !frontend/src/lib/
 
+# Playwright
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+
 # Runtime data
 data/
