@@ -1,0 +1,236 @@
+package rotation
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"rotator/backend/internal/domain"
+)
+
+const DefaultRotationWaitMax = 15 * time.Second
+
+// Store persists rotation jobs.
+type Store interface {
+	Insert(ctx context.Context, rot domain.Rotation) error
+	Update(ctx context.Context, rot domain.Rotation) error
+	Get(ctx context.Context, id string) (domain.Rotation, error)
+}
+
+// EngineOptions configures an Engine.
+type EngineOptions struct {
+	ActiveIP *domain.IP
+	Now      func() time.Time
+}
+
+// Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
+type Engine struct {
+	store  Store
+	search *Searcher
+	now    func() time.Time
+
+	mu       sync.Mutex
+	active   *job
+	activeIP *domain.IP
+}
+
+type job struct {
+	id      string
+	done    chan struct{}
+	current domain.Rotation
+}
+
+// NewEngine creates a rotation engine.
+func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, error) {
+	if store == nil {
+		return nil, fmt.Errorf("rotation: store is required")
+	}
+	if search == nil {
+		return nil, fmt.Errorf("rotation: searcher is required")
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Engine{
+		store:    store,
+		search:   search,
+		now:      now,
+		activeIP: cloneIP(opts.ActiveIP),
+	}, nil
+}
+
+// Trigger starts an asynchronous rotation job, or returns ErrRotationInProgress (R4).
+func (e *Engine) Trigger(ctx context.Context, trigger domain.Trigger) (domain.Rotation, error) {
+	if !trigger.Valid() {
+		return domain.Rotation{}, domain.ErrInvalidTrigger
+	}
+	id, err := newUUID()
+	if err != nil {
+		return domain.Rotation{}, err
+	}
+	now := e.now().UTC()
+
+	e.mu.Lock()
+	if e.active != nil {
+		current := cloneRotation(e.active.current)
+		e.mu.Unlock()
+		return current, domain.ErrRotationInProgress
+	}
+	rot := domain.Rotation{
+		ID:             id,
+		Trigger:        trigger,
+		Status:         domain.RotationStatusPending,
+		ActiveIPBefore: cloneIP(e.activeIP),
+		StartedAt:      now,
+	}
+	jobCtx := context.WithoutCancel(ctx)
+	if err := e.store.Insert(jobCtx, rot); err != nil {
+		e.mu.Unlock()
+		return domain.Rotation{}, err
+	}
+	j := &job{id: id, done: make(chan struct{}), current: cloneRotation(rot)}
+	e.active = j
+	e.mu.Unlock()
+
+	go e.run(jobCtx, j)
+	return rot, nil
+}
+
+// WaitForCompletion waits for a rotation, returning context.DeadlineExceeded after timeout (R17).
+func (e *Engine) WaitForCompletion(ctx context.Context, id string, timeout time.Duration) (domain.Rotation, error) {
+	e.mu.Lock()
+	var done <-chan struct{}
+	if e.active != nil && e.active.id == id {
+		done = e.active.done
+	}
+	e.mu.Unlock()
+
+	if done == nil {
+		return e.load(ctx, id)
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return e.load(context.WithoutCancel(ctx), id)
+	case <-timer.C:
+		select {
+		case <-done:
+			return e.load(context.WithoutCancel(ctx), id)
+		default:
+		}
+		rot, err := e.load(context.WithoutCancel(ctx), id)
+		if err != nil {
+			return domain.Rotation{}, err
+		}
+		return rot, context.DeadlineExceeded
+	case <-ctx.Done():
+		rot, err := e.load(context.WithoutCancel(ctx), id)
+		if err != nil {
+			return domain.Rotation{}, err
+		}
+		return rot, ctx.Err()
+	}
+}
+
+func (e *Engine) run(ctx context.Context, j *job) {
+	e.mu.Lock()
+	rot := cloneRotation(j.current)
+	activeBefore := cloneIP(e.activeIP)
+	e.mu.Unlock()
+
+	rot.Status = domain.RotationStatusSearching
+	if err := e.store.Update(ctx, rot); err == nil {
+		e.setCurrent(j, rot)
+	}
+
+	var active domain.IP
+	if activeBefore != nil {
+		active = *activeBefore
+	}
+	candidate, attempts, searchErr := e.search.Search(ctx, active)
+	now := e.now().UTC()
+	rot.Attempts = attempts
+	rot.CompletedAt = &now
+
+	if searchErr == nil {
+		rot.Status = domain.RotationStatusSucceeded
+		rot.ActiveIPAfter = cloneIP(&candidate)
+		if err := e.store.Update(ctx, rot); err == nil {
+			e.mu.Lock()
+			e.activeIP = cloneIP(&candidate)
+			e.mu.Unlock()
+		}
+	} else {
+		code := domain.RotationErrorEgressSourceFailed
+		if errors.Is(searchErr, domain.ErrNoValidCandidate) {
+			code = domain.RotationErrorMaxAttemptsExhausted
+		}
+		rot.Status = domain.RotationStatusFailed
+		rot.Error = &domain.RotationError{Code: code, Message: searchErr.Error()}
+		_ = e.store.Update(ctx, rot)
+	}
+
+	e.finish(j, rot)
+}
+
+func (e *Engine) setCurrent(j *job, rot domain.Rotation) {
+	e.mu.Lock()
+	j.current = cloneRotation(rot)
+	e.mu.Unlock()
+}
+
+func (e *Engine) finish(j *job, rot domain.Rotation) {
+	e.mu.Lock()
+	j.current = cloneRotation(rot)
+	if e.active == j {
+		e.active = nil
+	}
+	close(j.done)
+	e.mu.Unlock()
+}
+
+func (e *Engine) load(ctx context.Context, id string) (domain.Rotation, error) {
+	rot, err := e.store.Get(ctx, id)
+	if err != nil {
+		return domain.Rotation{}, err
+	}
+	return cloneRotation(rot), nil
+}
+
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("rotation: generate id: %w", err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func cloneIP(ip *domain.IP) *domain.IP {
+	if ip == nil {
+		return nil
+	}
+	v := *ip
+	return &v
+}
+
+func cloneRotation(rot domain.Rotation) domain.Rotation {
+	rot.ActiveIPBefore = cloneIP(rot.ActiveIPBefore)
+	rot.ActiveIPAfter = cloneIP(rot.ActiveIPAfter)
+	if rot.CompletedAt != nil {
+		v := *rot.CompletedAt
+		rot.CompletedAt = &v
+	}
+	if rot.Error != nil {
+		v := *rot.Error
+		rot.Error = &v
+	}
+	return rot
+}
