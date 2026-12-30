@@ -11,7 +11,7 @@
     "lint:prettier": "prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "generate-api": "openapi-typescript ../api/openapi.yaml --output src/lib/api/schema.d.ts"
+    "generate-api": "openapi-typescript ../api/openapi.yaml --output src/lib/api/schema.d.ts --empty-objects-unknown"
   },
   "dependencies": {
     "openapi-fetch": "^0.17.0"
