@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -26,8 +26,196 @@ import (
 	"rotator/backend/internal/observability/metrics"
 	"rotator/backend/internal/pool"
 	"rotator/backend/internal/rotation"
-	"rotator/backend/internal/storage/sqlite"
 )
+
+type fakeBurnStore struct {
+	mu      sync.Mutex
+	now     func() time.Time
+	entries map[domain.IP]domain.BurnedIP
+}
+
+func newFakeBurnStore(now func() time.Time) *fakeBurnStore {
+	return &fakeBurnStore{now: now, entries: make(map[domain.IP]domain.BurnedIP)}
+}
+
+func (s *fakeBurnStore) Burn(_ context.Context, ip domain.IP, reason domain.BurnReason) error {
+	if !reason.Valid() {
+		return domain.ErrInvalidBurnReason
+	}
+	now := s.now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[ip] = domain.BurnedIP{
+		IP:        ip,
+		Reason:    reason,
+		BurnedAt:  now,
+		ExpiresAt: now.Add(reason.TTL()),
+	}
+	return nil
+}
+
+func (s *fakeBurnStore) IsBurned(_ context.Context, ip domain.IP) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[ip]
+	return ok && entry.ExpiresAt.After(s.now().UTC()), nil
+}
+
+func (s *fakeBurnStore) List(_ context.Context, filter pool.Filter) ([]domain.BurnedIP, error) {
+	if filter.Reason != nil && !filter.Reason.Valid() {
+		return nil, domain.ErrInvalidBurnReason
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().UTC()
+	entries := make([]domain.BurnedIP, 0, len(s.entries))
+	for _, entry := range s.entries {
+		if !entry.ExpiresAt.After(now) {
+			continue
+		}
+		if filter.Reason != nil && entry.Reason != *filter.Reason {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].BurnedAt.Equal(entries[j].BurnedAt) {
+			return entries[i].BurnedAt.After(entries[j].BurnedAt)
+		}
+		return entries[i].IP < entries[j].IP
+	})
+	return entries, nil
+}
+
+func (s *fakeBurnStore) Purge(_ context.Context, ip domain.IP) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.entries[ip]; !ok {
+		return domain.ErrBurnedIPNotFound
+	}
+	delete(s.entries, ip)
+	return nil
+}
+
+func (s *fakeBurnStore) PurgeByReason(_ context.Context, reason domain.BurnReason) (int64, error) {
+	if !reason.Valid() {
+		return 0, domain.ErrInvalidBurnReason
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count int64
+	for ip, entry := range s.entries {
+		if entry.Reason == reason {
+			delete(s.entries, ip)
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *fakeBurnStore) PurgeAll(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := int64(len(s.entries))
+	s.entries = make(map[domain.IP]domain.BurnedIP)
+	return count, nil
+}
+
+type fakePool struct {
+	store *fakeBurnStore
+}
+
+func (p fakePool) IsEligible(candidate, activeIP domain.IP) bool {
+	if candidate == activeIP {
+		return false
+	}
+	burned, err := p.store.IsBurned(context.Background(), candidate)
+	return err == nil && !burned
+}
+
+type fakeRotationStore struct {
+	mu        sync.Mutex
+	rotations map[string]domain.Rotation
+}
+
+func newFakeRotationStore() *fakeRotationStore {
+	return &fakeRotationStore{rotations: make(map[string]domain.Rotation)}
+}
+
+func cloneTestRotation(rot domain.Rotation) domain.Rotation {
+	if rot.ActiveIPBefore != nil {
+		value := *rot.ActiveIPBefore
+		rot.ActiveIPBefore = &value
+	}
+	if rot.ActiveIPAfter != nil {
+		value := *rot.ActiveIPAfter
+		rot.ActiveIPAfter = &value
+	}
+	if rot.CompletedAt != nil {
+		value := *rot.CompletedAt
+		rot.CompletedAt = &value
+	}
+	if rot.Error != nil {
+		value := *rot.Error
+		rot.Error = &value
+	}
+	return rot
+}
+
+func (s *fakeRotationStore) Insert(_ context.Context, rot domain.Rotation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rotations[rot.ID] = cloneTestRotation(rot)
+	return nil
+}
+
+func (s *fakeRotationStore) Update(_ context.Context, rot domain.Rotation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.rotations[rot.ID]; !ok {
+		return domain.ErrRotationNotFound
+	}
+	s.rotations[rot.ID] = cloneTestRotation(rot)
+	return nil
+}
+
+func (s *fakeRotationStore) Get(_ context.Context, id string) (domain.Rotation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rot, ok := s.rotations[id]
+	if !ok {
+		return domain.Rotation{}, domain.ErrRotationNotFound
+	}
+	return cloneTestRotation(rot), nil
+}
+
+func (s *fakeRotationStore) List(_ context.Context, filter rotation.ListFilter) ([]domain.Rotation, error) {
+	if filter.Status != nil && !filter.Status.Valid() {
+		return nil, domain.ErrInvalidRotationStatus
+	}
+	if filter.Trigger != nil && !filter.Trigger.Valid() {
+		return nil, domain.ErrInvalidTrigger
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rotations := make([]domain.Rotation, 0, len(s.rotations))
+	for _, rot := range s.rotations {
+		if filter.Status != nil && rot.Status != *filter.Status {
+			continue
+		}
+		if filter.Trigger != nil && rot.Trigger != *filter.Trigger {
+			continue
+		}
+		rotations = append(rotations, cloneTestRotation(rot))
+	}
+	sort.Slice(rotations, func(i, j int) bool {
+		if !rotations[i].StartedAt.Equal(rotations[j].StartedAt) {
+			return rotations[i].StartedAt.After(rotations[j].StartedAt)
+		}
+		return rotations[i].ID > rotations[j].ID
+	})
+	return rotations, nil
+}
 
 type testEnvOptions struct {
 	egress       rotation.Egress
@@ -40,7 +228,7 @@ type testEnvOptions struct {
 type testEnv struct {
 	router   http.Handler
 	engine   *rotation.Engine
-	registry *pool.Registry
+	registry *fakeBurnStore
 	metrics  *metrics.Metrics
 	now      time.Time
 }
@@ -62,42 +250,18 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 		opts.origins = []string{"http://localhost:5173"}
 	}
 
-	db, err := sqlite.Open(":memory:")
-	if err != nil {
-		t.Fatalf("sqlite.Open() error = %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlite.Migrate(context.Background(), db, filepath.Join("..", "..", "..", "migrations")); err != nil {
-		t.Fatalf("sqlite.Migrate() error = %v", err)
-	}
-
 	now := func() time.Time { return opts.now }
 	eventBus := observability.NewEventBus()
-	registry, err := pool.NewRegistry(db, pool.Options{
-		Now: now,
-		OnBurned: func(entry domain.BurnedIP) {
-			eventBus.Publish(observability.NewIPBurnedEvent(entry))
-		},
-		OnPurged: func(ip *domain.IP, reason *domain.BurnReason, source string) {
-			eventBus.Publish(observability.NewIPPurgedEvent(ip, reason, source))
-		},
-	})
-	if err != nil {
-		t.Fatalf("pool.NewRegistry() error = %v", err)
-	}
+	registry := newFakeBurnStore(now)
 	searcher, err := rotation.NewSearcher(rotation.SearchOptions{
 		Egress:      opts.egress,
-		Pool:        pool.NewSelector(registry),
+		Pool:        fakePool{store: registry},
 		MaxAttempts: 2,
 	})
 	if err != nil {
 		t.Fatalf("rotation.NewSearcher() error = %v", err)
 	}
-	repo, err := rotation.NewRepo(db)
-	if err != nil {
-		t.Fatalf("rotation.NewRepo() error = %v", err)
-	}
+	repo := newFakeRotationStore()
 	engine, err := rotation.NewEngine(repo, searcher, rotation.EngineOptions{ActiveIP: opts.activeIP, Events: eventBus})
 	if err != nil {
 		t.Fatalf("rotation.NewEngine() error = %v", err)

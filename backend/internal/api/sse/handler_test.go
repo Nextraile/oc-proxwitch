@@ -118,9 +118,6 @@ func TestHandlerStreamsEventsHeartbeatAndCORS(t *testing.T) {
 			}
 			currentName = ""
 			currentData = ""
-			if sawEvent && sawHeartbeat {
-				break
-			}
 		}
 		if sawEvent && sawHeartbeat {
 			break

@@ -134,8 +134,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		defer cancel()
 		if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
 			_ = s.httpServer.Close()
-			<-errCh
-			return fmt.Errorf("api: graceful shutdown: %w", err)
+			shutdownErr := fmt.Errorf("api: graceful shutdown: %w", err)
+			if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				return errors.Join(shutdownErr, serveErr)
+			}
+			return shutdownErr
 		}
 		err := <-errCh
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
