@@ -23,7 +23,7 @@ belongs, use the decision tree below.
 | Config reference | `.env.example` | Runtime config | Every env var with default + comment | Business rules, architecture |
 
 ## Decision Tree — where does new content go?
-
+```markdown
 New content?
 ├─ Behavioral constraint agents must not violate?
 │  └─ AGENTS.md → Non-negotiables
@@ -44,8 +44,8 @@ New content?
 ├─ User-facing overview, quickstart, features?
 │  └─ README.md (root)
 └─ None of the above?
-└─ STOP. Report. Do not create a new doc type without
-updating this table first.
+   └─ STOP. Report. Do not create a new doc type without updating this table first.
+```
 
 ## Single Source of Truth — declared facts
 
@@ -99,13 +99,13 @@ and open an issue if the conflict reveals a missing decision.
 
 ## PR Checklist for Documentation Changes
 
-- [ ] New content is in exactly one home (decision tree above)
-- [ ] No copy-paste of a fact that already lives elsewhere
-- [ ] Cross-references point to the canonical home, not a sibling copy
-- [ ] Internal links resolve
-- [ ] If a rule changed: update trigger table applied
-- [ ] If a decision changed: old D# marked superseded, not deleted
-- [ ] No file exceeds limits in [Size Limits](#size-limits)
+- New content is in exactly one home (decision tree above)
+- No copy-paste of a fact that already lives elsewhere
+- Cross-references point to the canonical home, not a sibling copy
+- Internal links resolve
+- If a rule changed: update trigger table applied
+- If a decision changed: old D# marked superseded, not deleted
+- No file exceeds limits in [Size Limits](#size-limits)
 
 ## Size Limits
 
