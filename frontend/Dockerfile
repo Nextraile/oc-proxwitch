@@ -5,9 +5,11 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 
-ARG VITE_API_BASE_URL=http://localhost:8787
-ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
-RUN npm run build
+ARG ROTATOR_PORT=8787
+ARG FRONTEND_PORT=5173
+ARG VITE_API_BASE_URL
+ENV FRONTEND_PORT=${FRONTEND_PORT}
+RUN VITE_API_BASE_URL="${VITE_API_BASE_URL:-http://localhost:${ROTATOR_PORT}}" npm run build
 
-EXPOSE 5173
-CMD ["node", "node_modules/vite/bin/vite.js", "preview", "--host", "0.0.0.0", "--port", "5173"]
+EXPOSE ${FRONTEND_PORT}
+CMD ["sh", "-c", "exec node node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port \"$FRONTEND_PORT\""]
