@@ -1,0 +1,83 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        api-handler:
+          list-mode: lax
+          files:
+            - "**/internal/api/handler/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/egress
+              desc: api/handler must not import egress directly
+            - pkg: rotator/backend/internal/storage
+              desc: api/handler must not import storage directly
+        api-sse:
+          list-mode: lax
+          files:
+            - "**/internal/api/sse/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/rotation
+              desc: api/sse must not import rotation; subscribe to EventBus instead
+        rotation:
+          list-mode: lax
+          files:
+            - "**/internal/rotation/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/api
+              desc: rotation must not know about HTTP or JSON:API
+            - pkg: rotator/backend/internal/egress/warp
+              desc: rotation depends on Provider interface, not warp adapter
+            - pkg: rotator/backend/internal/egress/manual
+              desc: rotation depends on Provider interface, not manual adapter
+            - pkg: rotator/backend/internal/storage/sqlite
+              desc: rotation depends on Store interface, not sqlite implementation
+        egress:
+          list-mode: lax
+          files:
+            - "**/internal/egress/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/pool
+              desc: egress must not touch burn registry
+            - pkg: rotator/backend/internal/rotation
+              desc: egress must not know rotation
+            - pkg: rotator/backend/internal/api
+              desc: egress must not know HTTP
+        storage:
+          list-mode: lax
+          files:
+            - "**/internal/storage/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/rotation
+              desc: storage must not contain business rules
+            - pkg: rotator/backend/internal/pool
+              desc: storage must not contain business rules
+            - pkg: rotator/backend/internal/api
+              desc: storage must not know transport
+        domain:
+          list-mode: lax
+          files:
+            - "**/internal/domain/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/
+              desc: domain must not depend on other backend modules
+        config:
+          list-mode: lax
+          files:
+            - "**/internal/config/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/
+              desc: config must not depend on other backend modules
+        observability:
+          list-mode: lax
+          files:
+            - "**/internal/observability/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/api
+              desc: observability must not know transport
+            - pkg: rotator/backend/internal/rotation
+              desc: observability must not depend on rotation
