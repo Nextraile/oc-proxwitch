@@ -1,0 +1,881 @@
+openapi: 3.1.0
+
+info:
+  title: IP Rotator API
+  version: 1.0.0
+  description: |
+    Local IP rotation gateway for OpenCode free tier.
+
+    ## Conventions
+    - Resource endpoints use JSON:API media type `application/vnd.api+json`.
+    - Operational endpoints (`/metrics`, `/health`, `/api/v1/events`) use their
+      own media types and are NOT JSON:API documents.
+    - All timestamps are RFC 3339 in UTC.
+    - TTL values are integer seconds.
+    - IDs for burned-ip resources are the IP address string itself
+      (colon-separated, e.g. `2001:db8::1`). Clients must URL-encode the ID in
+      path segments.
+    - No authentication (local MVP).
+  contact:
+    name: Local MVP
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8787
+    description: Local MVP default
+
+tags:
+  - name: Status
+    description: Current active IP and gateway state
+  - name: Burned IPs
+    description: Burn list management
+  - name: Rotations
+    description: Rotation jobs (async)
+  - name: Events
+    description: Real-time observability via SSE
+  - name: Operations
+    description: Prometheus metrics and health check
+
+paths:
+  /api/v1/status:
+    get:
+      operationId: getStatus
+      tags: [Status]
+      summary: Get gateway status
+      description: |
+        Returns the current active IP, egress source, uptime, and whether a
+        rotation is currently in progress. Singleton resource with fixed ID
+        `current`.
+
+        `active-ip` is nullable: it is `null` until the first IP has been
+        obtained from the egress source.
+      responses:
+        '200':
+          description: Current status
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/StatusDocument'
+              examples:
+                active:
+                  value:
+                    data:
+                      id: current
+                      type: status
+                      attributes:
+                        active-ip: 203.0.113.42
+                        egress-source: warp
+                        uptime-seconds: 3600
+                        searching: false
+                        current-rotation-id: null
+                initializing:
+                  value:
+                    data:
+                      id: current
+                      type: status
+                      attributes:
+                        active-ip: null
+                        egress-source: warp
+                        uptime-seconds: 2
+                        searching: true
+                        current-rotation-id: 8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/burned-ips:
+    get:
+      operationId: listBurnedIPs
+      tags: [Burned IPs]
+      summary: List burned IPs
+      description: |
+        Returns burned IPs whose TTL has not yet expired. Entries past TTL are
+        purged automatically and will not appear.
+      parameters:
+        - $ref: '#/components/parameters/FilterReason'
+        - $ref: '#/components/parameters/SortBurnedAt'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageNumber'
+      responses:
+        '200':
+          description: Burn list
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/BurnedIPListDocument'
+              examples:
+                one:
+                  value:
+                    data:
+                      - id: 203.0.113.42
+                        type: burned-ip
+                        attributes:
+                          reason: quota_exceeded
+                          burned-at: '2024-06-01T12:00:00Z'
+                          expires-at: '2024-06-02T12:00:00Z'
+                          remaining-ttl-seconds: 43200
+                    links:
+                      self: /api/v1/burned-ips?page[number]=1&page[size]=50
+                    meta:
+                      total: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: purgeBurnedIPs
+      tags: [Burned IPs]
+      summary: Purge burned IPs
+      description: |
+        Purge one or more burned IP entries before their TTL expires.
+
+        Without `filter[reason]`, purges the entire burn list.
+        With `filter[reason]`, purges entries matching that reason only.
+
+        Manual purge is recorded with metric label `source="manual"`.
+      parameters:
+        - $ref: '#/components/parameters/FilterReason'
+      responses:
+        '204':
+          description: Purge succeeded (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/burned-ips/{id}:
+    parameters:
+      - $ref: '#/components/parameters/BurnedIPId'
+    get:
+      operationId: getBurnedIP
+      tags: [Burned IPs]
+      summary: Get one burned IP
+      responses:
+        '200':
+          description: Burned IP entry
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/BurnedIPDocument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: purgeBurnedIP
+      tags: [Burned IPs]
+      summary: Purge one burned IP
+      description: |
+        Purge a single burned IP before its TTL expires. Recorded with metric
+        label `source="manual"`.
+      responses:
+        '204':
+          description: Purge succeeded (no content)
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/rotations:
+    get:
+      operationId: listRotations
+      tags: [Rotations]
+      summary: List rotation jobs
+      description: |
+        Returns rotation jobs sorted by `started-at` descending by default.
+        Supports filtering by status and trigger.
+      parameters:
+        - $ref: '#/components/parameters/FilterRotationStatus'
+        - $ref: '#/components/parameters/FilterRotationTrigger'
+        - $ref: '#/components/parameters/SortRotationStartedAt'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageNumber'
+      responses:
+        '200':
+          description: Rotation list
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/RotationListDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createRotation
+      tags: [Rotations]
+      summary: Create a rotation job
+      description: |
+        Create a rotation job. The job runs asynchronously and progresses
+        through states `pending` → `searching` → `succeeded|failed`.
+
+        Only one rotation may be active at a time (R4). If a rotation is
+        already active, responds with `409 Conflict` and
+        `meta.current-rotation-id` pointing to the active resource.
+
+        The gateway's request-path rotation (reactive, R5–R13) also creates
+        rotation jobs internally; those appear in this collection with
+        `trigger: reactive`.
+      requestBody:
+        required: true
+        content:
+          application/vnd.api+json:
+            schema:
+              $ref: '#/components/schemas/RotationCreateDocument'
+            examples:
+              manual_no_burn:
+                value:
+                  data:
+                    type: rotations
+                    attributes:
+                      trigger: manual
+                      burn-current: false
+                      note: debugging suspect IP
+              manual_with_burn:
+                value:
+                  data:
+                    type: rotations
+                    attributes:
+                      trigger: manual
+                      burn-current: true
+                      note: confirmed bad IP
+      responses:
+        '202':
+          description: Rotation job accepted
+          headers:
+            Location:
+              $ref: '#/components/headers/RotationLocation'
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/RotationDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Another rotation is already active
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/ErrorDocument'
+              examples:
+                conflict:
+                  value:
+                    errors:
+                      - status: '409'
+                        code: rotation_conflict
+                        title: Rotation in progress
+                        detail: Another rotation job is currently active.
+                        meta:
+                          current-rotation-id: 8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/rotations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RotationId'
+    get:
+      operationId: getRotation
+      tags: [Rotations]
+      summary: Get one rotation job
+      responses:
+        '200':
+          description: Rotation job
+          content:
+            application/vnd.api+json:
+              schema:
+                $ref: '#/components/schemas/RotationDocument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/events:
+    get:
+      operationId: streamEvents
+      tags: [Events]
+      summary: Server-Sent Events stream
+      description: |
+        Real-time event stream for dashboard and observability clients.
+
+        Media type is `text/event-stream`. Each event has an `event:` name and
+        a `data:` JSON payload (see `Event*` schemas below). Payloads are plain
+        JSON, NOT JSON:API envelopes.
+
+        Supported event names:
+        - `rotation.started`
+        - `rotation.attempt`
+        - `rotation.succeeded`
+        - `rotation.failed`
+        - `ip.activated`
+        - `ip.burned`
+        - `ip.purged`
+        - `heartbeat` (sent every 30s to keep connection alive)
+
+        `Last-Event-ID` is NOT supported. On reconnect, clients must refetch
+        current state via `GET /api/v1/status`, `GET /api/v1/burned-ips`, and
+        `GET /api/v1/rotations`. `EventSource` handles reconnect automatically.
+
+        CORS headers are applied to this endpoint as well, so cross-origin
+        dashboards can subscribe.
+      responses:
+        '200':
+          description: Event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              examples:
+                stream_sample:
+                  value: |
+                    event: rotation.started
+                    data: {"id":"8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b","trigger":"reactive","started-at":"2024-06-01T12:00:00Z"}
+
+                    event: rotation.attempt
+                    data: {"id":"8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b","attempt":1,"outcome":"burned","candidate":"203.0.113.42"}
+
+                    event: rotation.succeeded
+                    data: {"id":"8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b","new-ip":"203.0.113.99","attempts":2}
+
+                    event: ip.activated
+                    data: {"ip":"203.0.113.99"}
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Operations]
+      summary: Prometheus metrics
+      description: Prometheus text exposition format. Not JSON:API.
+      responses:
+        '200':
+          description: Prometheus metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /health:
+    get:
+      operationId: getHealth
+      tags: [Operations]
+      summary: Health check
+      description: Returns 200 if the gateway is alive. Not JSON:API.
+      responses:
+        '200':
+          description: Healthy
+          content:
+            text/plain:
+              schema:
+                type: string
+                enum: [ok]
+
+components:
+
+  parameters:
+    BurnedIPId:
+      name: id
+      in: path
+      required: true
+      description: IP address (URL-encoded for IPv6)
+      schema:
+        type: string
+        format: ip
+      example: '203.0.113.42'
+    RotationId:
+      name: id
+      in: path
+      required: true
+      description: Rotation job UUID
+      schema:
+        type: string
+        format: uuid
+      example: 8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b
+    FilterReason:
+      name: filter[reason]
+      in: query
+      required: false
+      description: Filter burned IPs by reason
+      schema:
+        type: string
+        enum: [quota_exceeded, connection_failed, tls_failed, timeout, manual]
+    FilterRotationStatus:
+      name: filter[status]
+      in: query
+      required: false
+      description: Filter rotations by status
+      schema:
+        type: string
+        enum: [pending, searching, succeeded, failed]
+    FilterRotationTrigger:
+      name: filter[trigger]
+      in: query
+      required: false
+      description: Filter rotations by trigger
+      schema:
+        type: string
+        enum: [reactive, manual]
+    SortBurnedAt:
+      name: sort
+      in: query
+      required: false
+      description: Sort burned IPs. Only `-burned-at` (descending) and `burned-at` are supported.
+      schema:
+        type: string
+        enum: ['-burned-at', 'burned-at']
+        default: '-burned-at'
+    SortRotationStartedAt:
+      name: sort
+      in: query
+      required: false
+      description: Sort rotations. Only `-started-at` and `started-at` are supported.
+      schema:
+        type: string
+        enum: ['-started-at', 'started-at']
+        default: '-started-at'
+    PageSize:
+      name: page[size]
+      in: query
+      required: false
+      description: Number of items per page (1–200)
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    PageNumber:
+      name: page[number]
+      in: query
+      required: false
+      description: 1-indexed page number
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+
+  headers:
+    RotationLocation:
+      description: URL of the created rotation resource
+      schema:
+        type: string
+      example: /api/v1/rotations/8f3c5e2a-9d4b-4c1e-9c7a-2b1d3e4f5a6b
+
+  responses:
+    BadRequest:
+      description: Request is malformed or violates schema
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/ErrorDocument'
+          examples:
+            invalid:
+              value:
+                errors:
+                  - status: '400'
+                    code: invalid_parameter
+                    title: Invalid parameter
+                    detail: 'page[size] must be between 1 and 200'
+                    source:
+                      parameter: page[size]
+    NotFound:
+      description: Resource not found
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/ErrorDocument'
+          examples:
+            not_found:
+              value:
+                errors:
+                  - status: '404'
+                    code: not_found
+                    title: Resource not found
+                    detail: 'No burned IP with id 203.0.113.42'
+    InternalError:
+      description: Internal server error
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/ErrorDocument'
+
+  schemas:
+
+    ResourceObject:
+      type: object
+      required: [id, type]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        attributes:
+          type: object
+        relationships:
+          type: object
+        links:
+          type: object
+          properties:
+            self:
+              type: string
+              format: uri-reference
+
+    PaginationLinks:
+      type: object
+      required: [self]
+      properties:
+        self:
+          type: string
+          format: uri-reference
+        first:
+          type: string
+          format: uri-reference
+        prev:
+          type: string
+          format: uri-reference
+          nullable: true
+        next:
+          type: string
+          format: uri-reference
+          nullable: true
+        last:
+          type: string
+          format: uri-reference
+
+    ListMeta:
+      type: object
+      required: [total]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+
+    ErrorDocument:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ErrorObject'
+
+    ErrorObject:
+      type: object
+      required: [status, title]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        code:
+          type: string
+        title:
+          type: string
+        detail:
+          type: string
+        source:
+          type: object
+          properties:
+            pointer:
+              type: string
+            parameter:
+              type: string
+            header:
+              type: string
+        meta:
+          type: object
+
+    StatusResource:
+      allOf:
+        - $ref: '#/components/schemas/ResourceObject'
+        - type: object
+          properties:
+            id:
+              const: current
+            type:
+              const: status
+            attributes:
+              $ref: '#/components/schemas/StatusAttributes'
+
+    StatusAttributes:
+      type: object
+      required: [active-ip, egress-source, uptime-seconds, searching]
+      properties:
+        active-ip:
+          oneOf:
+            - type: string
+              format: ip
+            - type: 'null'
+        egress-source:
+          type: string
+          enum: [warp, manual, unknown]
+        uptime-seconds:
+          type: integer
+          minimum: 0
+        searching:
+          type: boolean
+        current-rotation-id:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+
+    StatusDocument:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/StatusResource'
+
+    BurnedIPResource:
+      allOf:
+        - $ref: '#/components/schemas/ResourceObject'
+        - type: object
+          properties:
+            type:
+              const: burned-ip
+            attributes:
+              $ref: '#/components/schemas/BurnedIPAttributes'
+
+    BurnedIPAttributes:
+      type: object
+      required: [reason, burned-at, expires-at, remaining-ttl-seconds]
+      properties:
+        reason:
+          type: string
+          enum: [quota_exceeded, connection_failed, tls_failed, timeout, manual]
+        burned-at:
+          type: string
+          format: date-time
+        expires-at:
+          type: string
+          format: date-time
+        remaining-ttl-seconds:
+          type: integer
+          minimum: 0
+
+    BurnedIPDocument:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/BurnedIPResource'
+
+    BurnedIPListDocument:
+      type: object
+      required: [data, links, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BurnedIPResource'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/ListMeta'
+
+    RotationResource:
+      allOf:
+        - $ref: '#/components/schemas/ResourceObject'
+        - type: object
+          properties:
+            type:
+              const: rotations
+            attributes:
+              $ref: '#/components/schemas/RotationAttributes'
+
+    RotationAttributes:
+      type: object
+      required: [trigger, status, attempts, started-at]
+      properties:
+        trigger:
+          type: string
+          enum: [reactive, manual]
+        status:
+          type: string
+          enum: [pending, searching, succeeded, failed]
+        attempts:
+          type: integer
+          minimum: 0
+        active-ip-before:
+          oneOf:
+            - type: string
+              format: ip
+            - type: 'null'
+        active-ip-after:
+          oneOf:
+            - type: string
+              format: ip
+            - type: 'null'
+        started-at:
+          type: string
+          format: date-time
+        completed-at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        note:
+          oneOf:
+            - type: string
+            - type: 'null'
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/RotationError'
+            - type: 'null'
+
+    RotationError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [max_attempts_exhausted, egress_source_failed]
+        message:
+          type: string
+
+    RotationDocument:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/RotationResource'
+
+    RotationListDocument:
+      type: object
+      required: [data, links, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RotationResource'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/ListMeta'
+
+    RotationCreateDocument:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [type, attributes]
+          properties:
+            type:
+              const: rotations
+            attributes:
+              type: object
+              required: [trigger]
+              properties:
+                trigger:
+                  type: string
+                  enum: [manual]
+                burn-current:
+                  type: boolean
+                  default: false
+                note:
+                  type: string
+                  maxLength: 500
+
+    EventRotationStarted:
+      type: object
+      required: [id, trigger, started-at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        trigger:
+          type: string
+          enum: [reactive, manual]
+        started-at:
+          type: string
+          format: date-time
+
+    EventRotationAttempt:
+      type: object
+      required: [id, attempt, outcome, candidate]
+      properties:
+        id:
+          type: string
+          format: uuid
+        attempt:
+          type: integer
+          minimum: 1
+        outcome:
+          type: string
+          enum: [valid, burned, unchanged]
+        candidate:
+          type: string
+          format: ip
+
+    EventRotationSucceeded:
+      type: object
+      required: [id, new-ip, attempts]
+      properties:
+        id:
+          type: string
+          format: uuid
+        new-ip:
+          type: string
+          format: ip
+        attempts:
+          type: integer
+          minimum: 1
+
+    EventRotationFailed:
+      type: object
+      required: [id, attempts, reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        attempts:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+
+    EventIPActivated:
+      type: object
+      required: [ip]
+      properties:
+        ip:
+          type: string
+          format: ip
+
+    EventIPBurned:
+      type: object
+      required: [ip, reason, expires-at]
+      properties:
+        ip:
+          type: string
+          format: ip
+        reason:
+          type: string
+          enum: [quota_exceeded, connection_failed, tls_failed, timeout, manual]
+        expires-at:
+          type: string
+          format: date-time
+
+    EventIPPurged:
+      type: object
+      required: [source]
+      properties:
+        ip:
+          type: string
+          format: ip
+        reason:
+          type: string
+          enum: [quota_exceeded, connection_failed, tls_failed, timeout, manual]
+        source:
+          type: string
+          enum: [ttl, manual]
+
+    EventHeartbeat:
+      type: object
+      required: [timestamp]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
