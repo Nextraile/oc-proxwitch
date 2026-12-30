@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/observability"
 )
 
 const DefaultRotationWaitMax = 15 * time.Second
@@ -25,6 +26,7 @@ type Store interface {
 type EngineOptions struct {
 	ActiveIP *domain.IP
 	Now      func() time.Time
+	Events   observability.EventBus
 }
 
 // Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
@@ -32,6 +34,7 @@ type Engine struct {
 	store  Store
 	search *Searcher
 	now    func() time.Time
+	events observability.EventBus
 
 	mu       sync.Mutex
 	active   *job
@@ -60,6 +63,7 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 		store:    store,
 		search:   search,
 		now:      now,
+		events:   opts.Events,
 		activeIP: cloneIP(opts.ActiveIP),
 	}, nil
 }
@@ -112,8 +116,15 @@ func (e *Engine) TriggerWithOptions(ctx context.Context, opts TriggerOptions) (d
 	e.active = j
 	e.mu.Unlock()
 
+	e.publish(observability.NewRotationStartedEvent(rot.ID, rot.Trigger, rot.StartedAt))
 	go e.run(jobCtx, j)
 	return rot, nil
+}
+
+func (e *Engine) publish(event observability.Event) {
+	if e.events != nil {
+		e.events.Publish(event)
+	}
 }
 
 // CurrentRotationID returns the active rotation job ID, or empty when idle.
@@ -186,7 +197,11 @@ func (e *Engine) run(ctx context.Context, j *job) {
 	if activeBefore != nil {
 		active = *activeBefore
 	}
-	candidate, attempts, searchErr := e.search.Search(ctx, active)
+	candidate, attempts, searchErr := e.search.SearchWithObserver(ctx, active, func(attempt Attempt) {
+		e.publish(observability.NewRotationAttemptEvent(
+			rot.ID, attempt.Attempt, string(attempt.Outcome), string(attempt.Candidate),
+		))
+	})
 	now := e.now().UTC()
 	rot.Attempts = attempts
 	rot.CompletedAt = &now
@@ -199,6 +214,8 @@ func (e *Engine) run(ctx context.Context, j *job) {
 			e.activeIP = cloneIP(&candidate)
 			e.mu.Unlock()
 		}
+		e.publish(observability.NewRotationSucceededEvent(rot.ID, string(candidate), attempts))
+		e.publish(observability.NewIPActivatedEvent(string(candidate)))
 	} else {
 		code := domain.RotationErrorEgressSourceFailed
 		if errors.Is(searchErr, domain.ErrNoValidCandidate) {
@@ -207,6 +224,11 @@ func (e *Engine) run(ctx context.Context, j *job) {
 		rot.Status = domain.RotationStatusFailed
 		rot.Error = &domain.RotationError{Code: code, Message: searchErr.Error()}
 		_ = e.store.Update(ctx, rot)
+		reason := searchErr.Error()
+		if reason == "" {
+			reason = string(code)
+		}
+		e.publish(observability.NewRotationFailedEvent(rot.ID, attempts, reason))
 	}
 
 	e.finish(j, rot)

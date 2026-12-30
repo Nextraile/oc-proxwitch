@@ -73,7 +73,16 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	}
 
 	now := func() time.Time { return opts.now }
-	registry, err := pool.NewRegistry(db, pool.Options{Now: now})
+	eventBus := observability.NewEventBus()
+	registry, err := pool.NewRegistry(db, pool.Options{
+		Now: now,
+		OnBurned: func(entry domain.BurnedIP) {
+			eventBus.Publish(observability.NewIPBurnedEvent(entry))
+		},
+		OnPurged: func(ip *domain.IP, reason *domain.BurnReason, source string) {
+			eventBus.Publish(observability.NewIPPurgedEvent(ip, reason, source))
+		},
+	})
 	if err != nil {
 		t.Fatalf("pool.NewRegistry() error = %v", err)
 	}
@@ -89,7 +98,7 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	if err != nil {
 		t.Fatalf("rotation.NewRepo() error = %v", err)
 	}
-	engine, err := rotation.NewEngine(repo, searcher, rotation.EngineOptions{ActiveIP: opts.activeIP})
+	engine, err := rotation.NewEngine(repo, searcher, rotation.EngineOptions{ActiveIP: opts.activeIP, Events: eventBus})
 	if err != nil {
 		t.Fatalf("rotation.NewEngine() error = %v", err)
 	}
@@ -116,7 +125,6 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: now})
 	rotationHandler := handler.NewRotationHandler(engine, repo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
-	eventBus := observability.NewEventBus()
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		t.Fatalf("sse.NewHub() error = %v", err)
