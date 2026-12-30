@@ -164,9 +164,11 @@ conflicts on `8787`/`5173`. Data persists in the `rotator-data` volume.
 readable `MANUAL_PROXY_FILE`.
 
 **Playwright cannot launch Chromium on Linux/WSL:** install the browser with
-`cd frontend && npx playwright install chromium`. If shared libraries such as
-`libnspr4.so` are missing, install system dependencies with
-`npx playwright install-deps chromium` (requires sudo/admin).
+`cd frontend && npx playwright install chromium`. If launch fails due to
+missing shared libraries, install system dependencies with
+`npx playwright install-deps chromium` (requires sudo/admin); common
+Debian/Ubuntu runtime packages are `libnspr4`, `libnss3`, and `libasound2`
+(`libasound2t64` on Ubuntu 24.04+).
 
 **Burn list not auto-purging:** check `BURN_PURGE_INTERVAL_SECONDS` and
 `rotator_burned_purged_total` at `/metrics` (`source="ttl"`).
