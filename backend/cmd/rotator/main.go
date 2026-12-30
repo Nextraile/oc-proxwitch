@@ -1,18 +1,190 @@
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"rotator/backend/internal/api"
+	"rotator/backend/internal/api/handler"
+	"rotator/backend/internal/config"
+	"rotator/backend/internal/domain"
+	"rotator/backend/internal/egress"
+	"rotator/backend/internal/egress/manual"
+	"rotator/backend/internal/egress/warp"
+	"rotator/backend/internal/observability"
+	"rotator/backend/internal/observability/metrics"
+	"rotator/backend/internal/pool"
+	"rotator/backend/internal/rotation"
+	"rotator/backend/internal/storage/sqlite"
 )
 
+const migrationsDir = "migrations"
+
 func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	logger := newLogger(cfg.LogLevel)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := sqlite.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	if err := sqlite.Migrate(ctx, db, migrationsDir); err != nil {
+		return err
+	}
+
+	registry, err := pool.NewRegistry(db, pool.Options{
+		TTLs: map[domain.BurnReason]time.Duration{
+			domain.BurnReasonQuotaExceeded:    cfg.TTLQuotaExceeded,
+			domain.BurnReasonConnectionFailed: cfg.TTLConnectionFailed,
+			domain.BurnReasonTLSFailed:        cfg.TTLTLSFailed,
+			domain.BurnReasonTimeout:          cfg.TTLTimeout,
+			domain.BurnReasonManual:           cfg.TTLManual,
+		},
+		PurgeInterval: cfg.BurnPurgeInterval,
+	})
+	if err != nil {
+		return err
+	}
+	registry.Start(ctx)
+	defer registry.Stop()
+
+	provider, err := newEgressProvider(cfg)
+	if err != nil {
+		return err
+	}
+	searcher, err := rotation.NewSearcher(rotation.SearchOptions{
+		Egress:      provider,
+		Pool:        pool.NewSelector(registry),
+		MaxAttempts: cfg.RotationMaxAttempts,
+		MinInterval: cfg.RotationMinInterval,
+	})
+	if err != nil {
+		return err
+	}
+	rotationRepo, err := rotation.NewRepo(db)
+	if err != nil {
+		return err
+	}
+	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{})
+	if err != nil {
+		return err
+	}
+
+	statusBuilder := observability.NewStatusBuilder(observability.StatusBuilderOptions{
+		EgressSource: string(cfg.EgressSource),
+		StartedAt:    time.Now(),
+		State: func() observability.StatusState {
+			rotationID := engine.CurrentRotationID()
+			state := observability.StatusState{Searching: rotationID != ""}
+			if rotationID != "" {
+				state.CurrentRotationID = &rotationID
+			}
+			if activeIP := engine.ActiveIP(); activeIP != nil {
+				value := string(*activeIP)
+				state.ActiveIP = &value
+			}
+			return state
+		},
 	})
 
-	log.Println("listening on :8787")
-	log.Fatal(http.ListenAndServe(":8787", mux))
+	collector := metrics.New()
+	statusHandler := handler.NewStatusHandler(statusBuilder)
+	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})
+	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
+	metricsHandler := handler.NewMetricsHandler(collector)
+
+	server, err := api.NewServer(":"+strconv.Itoa(cfg.Port), api.Routes{
+		GetStatus:      statusHandler.Get,
+		ListBurnedIPs:  burnedHandler.List,
+		PurgeBurnedIPs: burnedHandler.DeleteAll,
+		GetBurnedIP:    burnedHandler.Get,
+		PurgeBurnedIP:  burnedHandler.Delete,
+		ListRotations:  rotationHandler.List,
+		CreateRotation: rotationHandler.Create,
+		GetRotation:    rotationHandler.Get,
+		GetMetrics:     metricsHandler.Metrics,
+		GetHealth:      metricsHandler.Health,
+	}, api.Options{
+		AllowedOrigins: cfg.CORSAllowedOrigins,
+		Logger:         logger,
+	})
+	if err != nil {
+		return err
+	}
+	logger.Info("listening", "addr", ":"+strconv.Itoa(cfg.Port))
+	return server.Run(ctx)
+}
+
+func newEgressProvider(cfg config.Config) (egress.Provider, error) {
+	switch cfg.EgressSource {
+	case config.EgressSourceWarp:
+		return warp.New(cfg.WarpRotateCommand, lookupPublicIP), nil
+	case config.EgressSourceManual:
+		return manual.New(cfg.ManualProxyFile), nil
+	default:
+		return nil, fmt.Errorf("unsupported egress source %q", cfg.EgressSource)
+	}
+}
+
+func lookupPublicIP(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ipify.org", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("lookup public ip: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("lookup public ip: status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return "", fmt.Errorf("lookup public ip: %w", err)
+	}
+	ip := strings.TrimSpace(string(body))
+	if ip == "" {
+		return "", errors.New("lookup public ip: empty response")
+	}
+	return ip, nil
+}
+
+func newLogger(level config.LogLevel) *slog.Logger {
+	var slogLevel slog.Level
+	switch level {
+	case config.LogLevelDebug:
+		slogLevel = slog.LevelDebug
+	case config.LogLevelWarn:
+		slogLevel = slog.LevelWarn
+	case config.LogLevelError:
+		slogLevel = slog.LevelError
+	default:
+		slogLevel = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slogLevel}))
 }
