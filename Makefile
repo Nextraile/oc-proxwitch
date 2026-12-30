@@ -2,7 +2,7 @@
 check-docs:
 	./scripts/check-docs.sh
 
-.PHONY: install dev-backend dev-frontend test lint-spec build generate
+.PHONY: install dev-backend dev-frontend test lint lint-spec build generate
 install:
 	cd backend && go mod download
 	cd frontend && npm install
@@ -18,6 +18,11 @@ dev-frontend:
 
 test:
 	cd backend && go test ./...
+	cd frontend && npm test
+
+lint:
+	cd backend && go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --config=../.golangci.yml
+	cd frontend && npm run lint
 
 lint-spec:
 	go run github.com/getkin/kin-openapi/cmd/validate@v0.154.0 api/openapi.yaml
