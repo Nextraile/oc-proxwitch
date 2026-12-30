@@ -57,6 +57,7 @@ func run() error {
 		return err
 	}
 
+	eventBus := observability.NewEventBus()
 	registry, err := pool.NewRegistry(db, pool.Options{
 		TTLs: map[domain.BurnReason]time.Duration{
 			domain.BurnReasonQuotaExceeded:    cfg.TTLQuotaExceeded,
@@ -66,6 +67,12 @@ func run() error {
 			domain.BurnReasonManual:           cfg.TTLManual,
 		},
 		PurgeInterval: cfg.BurnPurgeInterval,
+		OnBurned: func(entry domain.BurnedIP) {
+			eventBus.Publish(observability.NewIPBurnedEvent(entry))
+		},
+		OnPurged: func(ip *domain.IP, reason *domain.BurnReason, source string) {
+			eventBus.Publish(observability.NewIPPurgedEvent(ip, reason, source))
+		},
 	})
 	if err != nil {
 		return err
@@ -90,7 +97,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{})
+	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{Events: eventBus})
 	if err != nil {
 		return err
 	}
@@ -118,7 +125,6 @@ func run() error {
 	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
 
-	eventBus := observability.NewEventBus()
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		return err

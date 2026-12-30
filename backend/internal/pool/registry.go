@@ -20,7 +20,14 @@ type Options struct {
 	TTLs          map[domain.BurnReason]time.Duration
 	PurgeInterval time.Duration
 	Now           func() time.Time
+	OnBurned      func(domain.BurnedIP)
+	OnPurged      func(ip *domain.IP, reason *domain.BurnReason, source string)
 }
+
+const (
+	purgeSourceManual = "manual"
+	purgeSourceTTL    = "ttl"
+)
 
 // Registry owns the burn list, its TTL logic, and automatic expiration.
 type Registry struct {
@@ -28,6 +35,8 @@ type Registry struct {
 	ttls          map[domain.BurnReason]time.Duration
 	purgeInterval time.Duration
 	now           func() time.Time
+	onBurned      func(domain.BurnedIP)
+	onPurged      func(ip *domain.IP, reason *domain.BurnReason, source string)
 
 	mu      sync.Mutex
 	started bool
@@ -68,6 +77,8 @@ func NewRegistry(db *sql.DB, opts Options) (*Registry, error) {
 		ttls:          ttls,
 		purgeInterval: purgeInterval,
 		now:           now,
+		onBurned:      opts.OnBurned,
+		onPurged:      opts.OnPurged,
 	}, nil
 }
 
@@ -78,12 +89,36 @@ func (r *Registry) Burn(ctx context.Context, ip domain.IP, reason domain.BurnRea
 	}
 	now := r.now().UTC()
 	ttl := r.ttls[reason]
-	return r.repo.upsert(ctx, domain.BurnedIP{
+	entry := domain.BurnedIP{
 		IP:        ip,
 		Reason:    reason,
 		BurnedAt:  now,
 		ExpiresAt: now.Add(ttl),
-	})
+	}
+	if err := r.repo.upsert(ctx, entry); err != nil {
+		return err
+	}
+	if r.onBurned != nil {
+		r.onBurned(entry)
+	}
+	return nil
+}
+
+func (r *Registry) notifyPurged(ip *domain.IP, reason *domain.BurnReason, source string) {
+	if r.onPurged == nil {
+		return
+	}
+	var ipCopy *domain.IP
+	if ip != nil {
+		value := *ip
+		ipCopy = &value
+	}
+	var reasonCopy *domain.BurnReason
+	if reason != nil {
+		value := *reason
+		reasonCopy = &value
+	}
+	r.onPurged(ipCopy, reasonCopy, source)
 }
 
 // IsBurned reports whether ip is currently burned and unexpired.
@@ -100,6 +135,7 @@ func (r *Registry) Purge(ctx context.Context, ip domain.IP) error {
 	if !deleted {
 		return domain.ErrBurnedIPNotFound
 	}
+	r.notifyPurged(&ip, nil, purgeSourceManual)
 	return nil
 }
 
@@ -108,17 +144,38 @@ func (r *Registry) PurgeByReason(ctx context.Context, reason domain.BurnReason) 
 	if !reason.Valid() {
 		return 0, domain.ErrInvalidBurnReason
 	}
-	return r.repo.deleteByReason(ctx, reason)
+	count, err := r.repo.deleteByReason(ctx, reason)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		r.notifyPurged(nil, &reason, purgeSourceManual)
+	}
+	return count, nil
 }
 
 // PurgeAll removes every entry from the burn list.
 func (r *Registry) PurgeAll(ctx context.Context) (int64, error) {
-	return r.repo.deleteAll(ctx)
+	count, err := r.repo.deleteAll(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		r.notifyPurged(nil, nil, purgeSourceManual)
+	}
+	return count, nil
 }
 
 // PurgeExpired removes entries whose TTL has expired.
 func (r *Registry) PurgeExpired(ctx context.Context) (int64, error) {
-	return r.repo.deleteExpired(ctx, r.now())
+	count, err := r.repo.deleteExpired(ctx, r.now())
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		r.notifyPurged(nil, nil, purgeSourceTTL)
+	}
+	return count, nil
 }
 
 // List returns unexpired burn list entries, optionally filtered by reason.
