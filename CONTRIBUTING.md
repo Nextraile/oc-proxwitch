@@ -64,25 +64,57 @@ cd frontend && npm test  # frontend only
 Test naming convention: reference the business rule when applicable, e.g.,
 `TestSearchContinuesOnBurnedCandidate_R13`.
 
+## Branch conventions
+
+Delete branch after merge. Rebase on `main` before opening PR; do not merge `main` into the branch.
+Format: `<type>/<scope>-<short-slug>`
+
+- `type`: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `spec`
+- `scope`: module or area (e.g., `pool`, `rotation`, `api`, `sse`, `docs`)
+- `short-slug`: 2–5 lowercase words, hyphenated
+
+Examples:
+- `fix/rotation-min-interval-r12`
+- `spec/burned-ips-add-manual-reason`
+
 ## Commit conventions
 
 Format: `<type>(<scope>): <subject>`
-
 Types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `spec`.
-
 Examples:
 - `spec(burned-ips): add manual reason to filter enum`
 - `feat(pool): add TTL-based auto-purge (R9)`
-- `fix(rotation): honor min interval between egress requests (R12)`
-- `test(rotation): cover max-attempts exhaustion (R13)`
 
 One commit = one logical change. Each commit must pass `make test`.
 
 ## Pull requests
 
-- Reference the task from [`docs/spec/tasks/README.md`](docs/spec/tasks/README.md) in the PR description.
-- Link to relevant [business rules](docs/spec/business-rules/README.md) (R#) or [decisions](docs/spec/decisions/README.md) (D#).
 - Ensure CI passes: `lint-spec`, `test`, `build`.
+- Title: `<type>(<scope>): <short-slug>` (same as commit)
+- Description: Use this template. Keep it short; fill every section or write "n/a".
+
+```markdown
+## What
+
+One-paragraph summary of the change.
+
+## Why
+
+Link to the task ([`docs/spec/tasks/README.md`](docs/spec/tasks/README.md)), [business rules](docs/spec/business-rules/README.md) (R#), or [decisions](docs/spec/decisions/README.md) (D#). One or two sentences.
+
+## How
+
+Bullet list of notable implementation choices, if any. Skip trivial
+changes.
+
+## Breaking changes
+
+List any breaking API or behavior changes.
+```
+  
+## Verification
+
+All passes: `make test`, `make lint-spec`, `make check-docs` (if docs changed), Negative tests run for CI checks (if CI changed)
 
 ## Adding dependencies
 
@@ -107,10 +139,7 @@ Open an issue with:
 
 ## Documentation changes
 
-Documentation governance and the documentation PR checklist live in
-[`docs/README.md`](docs/README.md). Follow the
-[documentation PR checklist](docs/README.md#pr-checklist-for-documentation-changes)
-before changing documentation.
+Documentation governance and the documentation PR checklist live in [`docs/README.md`](docs/README.md). Follow the [documentation PR checklist](docs/README.md#pr-checklist-for-documentation-changes) before changing documentation.
 
 ## License
 
