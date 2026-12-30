@@ -1,0 +1,52 @@
+# Tasks
+
+> **Status:** Final v1.1
+> Tasks are ordered by dependency. Each task has acceptance criteria and
+> references to relevant business rules or decisions.
+>
+> **Execution order matters.** Do not start a task until its dependencies are
+> complete and their acceptance criteria pass.
+
+Executable work items for AI agents, one file per task.
+
+## Contents
+
+| Task | Summary | Depends on |
+| :--- | :--- | :--- |
+| [task-00-monorepo-skeleton.md](./task-00-monorepo-skeleton.md) | Monorepo skeleton | nothing |
+| [task-01-backend-config.md](./task-01-backend-config.md) | Backend config + domain | Task 0 |
+| [task-02-backend-storage.md](./task-02-backend-storage.md) | Backend storage | Task 1 |
+| [task-03-backend-pool.md](./task-03-backend-pool.md) | Backend pool | Task 2 |
+| [task-04-backend-egress.md](./task-04-backend-egress.md) | Backend egress | Task 1 |
+| [task-05-backend-rotation.md](./task-05-backend-rotation.md) | Backend rotation | Task 3, Task 4 |
+| [task-06-backend-observability.md](./task-06-backend-observability.md) | Backend observability | Task 3, Task 5 |
+| [task-07-backend-api.md](./task-07-backend-api.md) | Backend API | Task 5, Task 6 |
+| [task-08-backend-sse.md](./task-08-backend-sse.md) | Backend SSE | Task 6, Task 7 |
+| [task-09-backend-integration.md](./task-09-backend-integration.md) | Backend tests (integration) | Task 8 |
+| [task-10-frontend-setup.md](./task-10-frontend-setup.md) | Frontend setup | Task 0 |
+| [task-11-frontend-api-sse.md](./task-11-frontend-api-sse.md) | Frontend API client + SSE | Task 10, Task 7 |
+| [task-12-frontend-stores.md](./task-12-frontend-stores.md) | Frontend stores | Task 11 |
+| [task-13-frontend-components.md](./task-13-frontend-components.md) | Frontend components | Task 12 |
+| [task-14-frontend-page.md](./task-14-frontend-page.md) | Frontend page | Task 13 |
+| [task-15-integration-e2e.md](./task-15-integration-e2e.md) | Integration + E2E | Task 9, Task 14 |
+| [task-16-final-docs.md](./task-16-final-docs.md) | Final documentation | Task 15 |
+
+## Task ordering summary
+
+```
+Task 0 → Task 1 → Task 2 → Task 3 → Task 4 → Task 5 → Task 6 → Task 7 → Task 8 → Task 9
+Task 0 → Task 10 → Task 11 → Task 12 → Task 13 → Task 14
+Task 9 + Task 14 → Task 15 → Task 16
+```
+
+Tasks 10–14 (frontend) can run in parallel with Tasks 2–9 (backend) after Task 0 and Task 7 are done.
+
+*End of task list.*
+
+## Related
+
+- Parent index: [../README.md](../README.md)
+- [../business-rules/README.md](../business-rules/README.md)
+- [../architecture/README.md](../architecture/README.md)
+- [../decisions/README.md](../decisions/README.md)
+- [AGENTS.md](../../../AGENTS.md)
