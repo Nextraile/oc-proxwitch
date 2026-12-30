@@ -17,6 +17,7 @@ const defaultShutdownTimeout = 10 * time.Second
 // Routes maps HTTP endpoints to handlers.
 type Routes struct {
 	GetStatus      http.HandlerFunc
+	StreamEvents   http.HandlerFunc
 	ListBurnedIPs  http.HandlerFunc
 	PurgeBurnedIPs http.HandlerFunc
 	GetBurnedIP    http.HandlerFunc
@@ -47,6 +48,7 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 		handler http.HandlerFunc
 	}{
 		{"GET /api/v1/status", routes.GetStatus},
+		{"GET /api/v1/events", routes.StreamEvents},
 		{"GET /api/v1/burned-ips", routes.ListBurnedIPs},
 		{"DELETE /api/v1/burned-ips", routes.PurgeBurnedIPs},
 		{"GET /api/v1/burned-ips/{id}", routes.GetBurnedIP},
