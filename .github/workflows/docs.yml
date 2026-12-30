@@ -1,0 +1,27 @@
+name: docs
+
+on:
+  push:
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - 'scripts/check-docs.sh'
+      - 'Makefile'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - 'scripts/check-docs.sh'
+      - 'Makefile'
+      - '.github/workflows/docs.yml'
+
+jobs:
+  check-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lychee
+        run: cargo install lychee --locked
+      - name: Check docs
+        run: make check-docs
