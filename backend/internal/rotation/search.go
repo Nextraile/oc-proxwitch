@@ -1,0 +1,123 @@
+package rotation
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"rotator/backend/internal/domain"
+)
+
+const (
+	DefaultRotationMaxAttempts = 5
+	DefaultRotationMinInterval = 3 * time.Second
+)
+
+// Egress obtains a candidate egress IP from the configured source.
+type Egress interface {
+	Obtain(ctx context.Context) (string, error)
+}
+
+// Pool checks whether a candidate satisfies R2.
+type Pool interface {
+	IsEligible(candidate, activeIP domain.IP) bool
+}
+
+// SearchOptions configures a Searcher.
+type SearchOptions struct {
+	Egress      Egress
+	Pool        Pool
+	MaxAttempts int
+	MinInterval time.Duration
+	Now         func() time.Time
+	Sleep       func(ctx context.Context, d time.Duration) error
+}
+
+// Searcher runs the R13 candidate search loop with the R12 egress interval.
+type Searcher struct {
+	egress      Egress
+	pool        Pool
+	maxAttempts int
+	minInterval time.Duration
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
+
+	mu         sync.Mutex
+	lastObtain time.Time
+}
+
+// NewSearcher creates a candidate searcher.
+func NewSearcher(opts SearchOptions) (*Searcher, error) {
+	if opts.Egress == nil {
+		return nil, fmt.Errorf("rotation: egress provider is required")
+	}
+	if opts.Pool == nil {
+		return nil, fmt.Errorf("rotation: pool is required")
+	}
+	if opts.MinInterval < 0 {
+		return nil, fmt.Errorf("rotation: min interval must not be negative")
+	}
+	maxAttempts := opts.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultRotationMaxAttempts
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	return &Searcher{
+		egress:      opts.Egress,
+		pool:        opts.Pool,
+		maxAttempts: maxAttempts,
+		minInterval: opts.MinInterval,
+		now:         now,
+		sleep:       sleep,
+	}, nil
+}
+
+// Search returns the first eligible candidate, or ErrNoValidCandidate after MaxAttempts.
+func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (domain.IP, int, error) {
+	for attempt := 1; attempt <= s.maxAttempts; attempt++ {
+		if err := s.waitForEgress(ctx); err != nil {
+			return "", attempt - 1, err
+		}
+
+		raw, err := s.egress.Obtain(ctx)
+		if err != nil {
+			return "", attempt, fmt.Errorf("%w: %w", domain.ErrEgressSourceFailed, err)
+		}
+		candidate := domain.IP(strings.TrimSpace(raw))
+		if candidate == "" {
+			return "", attempt, fmt.Errorf("%w: empty candidate", domain.ErrEgressSourceFailed)
+		}
+		if s.pool.IsEligible(candidate, activeIP) {
+			return candidate, attempt, nil
+		}
+	}
+	return "", s.maxAttempts, fmt.Errorf("%w after %d attempts", domain.ErrNoValidCandidate, s.maxAttempts)
+}
+
+func (s *Searcher) waitForEgress(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.lastObtain.IsZero() && s.minInterval > 0 {
+		next := s.lastObtain.Add(s.minInterval)
+		if now := s.now(); now.Before(next) {
+			if err := s.sleep(ctx, next.Sub(now)); err != nil {
+				return err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.lastObtain = s.now()
+	return nil
+}
