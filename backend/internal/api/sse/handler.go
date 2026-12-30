@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"rotator/backend/internal/observability"
 )
 
 type heartbeatPayload struct {
@@ -70,7 +72,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-heartbeat.C:
-			if err := writeEvent(w, "heartbeat", heartbeatPayload{Timestamp: h.now().UTC()}); err != nil {
+			if err := writeEvent(w, observability.EventHeartbeat, heartbeatPayload{Timestamp: h.now().UTC()}); err != nil {
 				return
 			}
 			flusher.Flush()

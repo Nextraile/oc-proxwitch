@@ -25,6 +25,25 @@ type Pool interface {
 	IsEligible(candidate, activeIP domain.IP) bool
 }
 
+// AttemptOutcome is the observability outcome of one candidate evaluation.
+type AttemptOutcome string
+
+const (
+	AttemptOutcomeValid     AttemptOutcome = "valid"
+	AttemptOutcomeBurned    AttemptOutcome = "burned"
+	AttemptOutcomeUnchanged AttemptOutcome = "unchanged"
+)
+
+// Attempt describes one candidate evaluation during search.
+type Attempt struct {
+	Attempt   int
+	Candidate domain.IP
+	Outcome   AttemptOutcome
+}
+
+// AttemptObserver receives each candidate evaluation.
+type AttemptObserver func(Attempt)
+
 // SearchOptions configures a Searcher.
 type SearchOptions struct {
 	Egress      Egress
@@ -83,6 +102,11 @@ func NewSearcher(opts SearchOptions) (*Searcher, error) {
 
 // Search returns the first eligible candidate, or ErrNoValidCandidate after MaxAttempts.
 func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (domain.IP, int, error) {
+	return s.SearchWithObserver(ctx, activeIP, nil)
+}
+
+// SearchWithObserver runs Search and reports every candidate evaluation.
+func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, observe AttemptObserver) (domain.IP, int, error) {
 	for attempt := 1; attempt <= s.maxAttempts; attempt++ {
 		if err := s.waitForEgress(ctx); err != nil {
 			return "", attempt - 1, err
@@ -96,8 +120,20 @@ func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (domain.IP, i
 		if candidate == "" {
 			return "", attempt, fmt.Errorf("%w: empty candidate", domain.ErrEgressSourceFailed)
 		}
+		if candidate == activeIP {
+			if observe != nil {
+				observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeUnchanged})
+			}
+			continue
+		}
 		if s.pool.IsEligible(candidate, activeIP) {
+			if observe != nil {
+				observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeValid})
+			}
 			return candidate, attempt, nil
+		}
+		if observe != nil {
+			observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeBurned})
 		}
 	}
 	return "", s.maxAttempts, fmt.Errorf("%w after %d attempts", domain.ErrNoValidCandidate, s.maxAttempts)
