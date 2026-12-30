@@ -1,0 +1,362 @@
+package rotation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"rotator/backend/internal/domain"
+)
+
+type memStore struct {
+	mu        sync.Mutex
+	rotations map[string]domain.Rotation
+}
+
+func newMemStore() *memStore {
+	return &memStore{rotations: make(map[string]domain.Rotation)}
+}
+
+func (s *memStore) Insert(_ context.Context, rot domain.Rotation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.rotations[rot.ID]; exists {
+		return fmt.Errorf("duplicate rotation %q", rot.ID)
+	}
+	s.rotations[rot.ID] = cloneRotation(rot)
+	return nil
+}
+
+func (s *memStore) Update(_ context.Context, rot domain.Rotation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.rotations[rot.ID]; !exists {
+		return domain.ErrRotationNotFound
+	}
+	s.rotations[rot.ID] = cloneRotation(rot)
+	return nil
+}
+
+func (s *memStore) Get(_ context.Context, id string) (domain.Rotation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rot, exists := s.rotations[id]
+	if !exists {
+		return domain.Rotation{}, domain.ErrRotationNotFound
+	}
+	return cloneRotation(rot), nil
+}
+
+func mustSearcher(t *testing.T, opts SearchOptions) *Searcher {
+	t.Helper()
+	searcher, err := NewSearcher(opts)
+	if err != nil {
+		t.Fatalf("NewSearcher() error = %v", err)
+	}
+	return searcher
+}
+
+func mustEngine(t *testing.T, store Store, search *Searcher, opts EngineOptions) *Engine {
+	t.Helper()
+	engine, err := NewEngine(store, search, opts)
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+	return engine
+}
+
+func waitForClosed(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for signal")
+	}
+}
+
+func TestEngineConcurrentTrigger_R4(t *testing.T) {
+	store := newMemStore()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(ctx context.Context) (string, error) {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+				return "203.0.113.10", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+	ctx := context.Background()
+
+	first, err := engine.Trigger(ctx, domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	waitForClosed(t, started)
+
+	second, err := engine.Trigger(ctx, domain.TriggerManual)
+	if !errors.Is(err, domain.ErrRotationInProgress) {
+		t.Fatalf("concurrent Trigger() error = %v, want ErrRotationInProgress", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("concurrent Trigger() rotation ID = %q, want active %q", second.ID, first.ID)
+	}
+
+	releaseNow()
+	completed, err := engine.WaitForCompletion(ctx, first.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("WaitForCompletion() status = %q, want succeeded", completed.Status)
+	}
+}
+
+func TestEngineRetriesInvalidCandidates_R13(t *testing.T) {
+	store := newMemStore()
+	active := domain.IP("203.0.113.1")
+	sequence := []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"}
+	calls := 0
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(context.Context) (string, error) {
+			if calls >= len(sequence) {
+				return "", errors.New("unexpected extra call")
+			}
+			ip := sequence[calls]
+			calls++
+			return ip, nil
+		}),
+		Pool: poolFunc(func(candidate, activeIP domain.IP) bool {
+			return candidate != activeIP && candidate != "203.0.113.2"
+		}),
+		MaxAttempts: 5,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{ActiveIP: &active})
+
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("Status = %q, want succeeded", completed.Status)
+	}
+	if completed.Attempts != 3 {
+		t.Fatalf("Attempts = %d, want 3", completed.Attempts)
+	}
+	if completed.ActiveIPBefore == nil || *completed.ActiveIPBefore != "203.0.113.1" {
+		t.Fatalf("ActiveIPBefore = %v, want 203.0.113.1", completed.ActiveIPBefore)
+	}
+	if completed.ActiveIPAfter == nil || *completed.ActiveIPAfter != "203.0.113.3" {
+		t.Fatalf("ActiveIPAfter = %v, want 203.0.113.3", completed.ActiveIPAfter)
+	}
+	if completed.CompletedAt == nil {
+		t.Fatal("CompletedAt = nil, want timestamp")
+	}
+
+	persisted, err := store.Get(context.Background(), rot.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
+	if persisted.Status != completed.Status || persisted.Attempts != completed.Attempts {
+		t.Fatalf("persisted rotation = %+v, want %+v", persisted, completed)
+	}
+}
+
+func TestEngineUsesNewActiveIPForNextRotation(t *testing.T) {
+	store := newMemStore()
+	sequence := []string{"203.0.113.10", "203.0.113.10", "203.0.113.11"}
+	calls := 0
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(context.Context) (string, error) {
+			if calls >= len(sequence) {
+				return "", errors.New("unexpected extra call")
+			}
+			ip := sequence[calls]
+			calls++
+			return ip, nil
+		}),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 3,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+	first, err := engine.Trigger(context.Background(), domain.TriggerManual)
+	if err != nil {
+		t.Fatalf("first Trigger() error = %v", err)
+	}
+	if _, err := engine.WaitForCompletion(context.Background(), first.ID, time.Second); err != nil {
+		t.Fatalf("first WaitForCompletion() error = %v", err)
+	}
+
+	second, err := engine.Trigger(context.Background(), domain.TriggerManual)
+	if err != nil {
+		t.Fatalf("second Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), second.ID, time.Second)
+	if err != nil {
+		t.Fatalf("second WaitForCompletion() error = %v", err)
+	}
+	if completed.Attempts != 2 {
+		t.Fatalf("second Attempts = %d, want 2", completed.Attempts)
+	}
+	if completed.ActiveIPAfter == nil || *completed.ActiveIPAfter != "203.0.113.11" {
+		t.Fatalf("second ActiveIPAfter = %v, want 203.0.113.11", completed.ActiveIPAfter)
+	}
+}
+
+func TestEngineWaitForCompletionTimeout_R17(t *testing.T) {
+	store := newMemStore()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(ctx context.Context) (string, error) {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+				return "203.0.113.20", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+	ctx := context.Background()
+
+	rot, err := engine.Trigger(ctx, domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	waitForClosed(t, started)
+
+	timedOut, err := engine.WaitForCompletion(ctx, rot.ID, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForCompletion() error = %v, want context.DeadlineExceeded", err)
+	}
+	if timedOut.ID != rot.ID || timedOut.Status != domain.RotationStatusSearching {
+		t.Fatalf("timed-out rotation = %+v, want searching %q", timedOut, rot.ID)
+	}
+
+	releaseNow()
+	completed, err := engine.WaitForCompletion(ctx, rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() after release error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("Status after release = %q, want succeeded", completed.Status)
+	}
+}
+
+func TestEngineWaitForCompletionMissing_R17(t *testing.T) {
+	store := newMemStore()
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.1", nil }),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 1,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+
+	_, err := engine.WaitForCompletion(context.Background(), "missing-id", time.Second)
+	if !errors.Is(err, domain.ErrRotationNotFound) {
+		t.Fatalf("WaitForCompletion() error = %v, want ErrRotationNotFound", err)
+	}
+}
+
+func TestEngineMaxAttemptsFailure_R13(t *testing.T) {
+	store := newMemStore()
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.1", nil }),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return false }),
+		MaxAttempts: 3,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed {
+		t.Fatalf("Status = %q, want failed", completed.Status)
+	}
+	if completed.Attempts != 3 {
+		t.Fatalf("Attempts = %d, want 3", completed.Attempts)
+	}
+	if completed.Error == nil || completed.Error.Code != domain.RotationErrorMaxAttemptsExhausted {
+		t.Fatalf("Error = %+v, want max_attempts_exhausted", completed.Error)
+	}
+}
+
+func TestEngineEgressFailureRecordsCode(t *testing.T) {
+	store := newMemStore()
+	sourceErr := errors.New("warp rotate failed")
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "", sourceErr }),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return true }),
+		MaxAttempts: 3,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+
+	rot, err := engine.Trigger(context.Background(), domain.TriggerManual)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed {
+		t.Fatalf("Status = %q, want failed", completed.Status)
+	}
+	if completed.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1", completed.Attempts)
+	}
+	if completed.Error == nil || completed.Error.Code != domain.RotationErrorEgressSourceFailed {
+		t.Fatalf("Error = %+v, want egress_source_failed", completed.Error)
+	}
+	if !strings.Contains(completed.Error.Message, "warp rotate failed") {
+		t.Fatalf("Error message = %q, want source error", completed.Error.Message)
+	}
+}
+
+func TestEngineInvalidTrigger(t *testing.T) {
+	store := newMemStore()
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.1", nil }),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return true }),
+		MaxAttempts: 1,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+
+	_, err := engine.Trigger(context.Background(), domain.Trigger("periodic"))
+	if !errors.Is(err, domain.ErrInvalidTrigger) {
+		t.Fatalf("Trigger() error = %v, want ErrInvalidTrigger", err)
+	}
+}
