@@ -1,8 +1,5 @@
-<script>
-  let title = 'IP Rotator';
+<script lang="ts">
+  import Page from './routes/+page.svelte';
 </script>
 
-<main>
-  <h1>{title}</h1>
-  <p>Dashboard scaffolding.</p>
-</main>
+<Page />
