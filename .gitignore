@@ -231,6 +231,7 @@ __marimo__/
 
 # Node
 node_modules/
+!frontend/src/lib/
 
 # Runtime data
 data/
