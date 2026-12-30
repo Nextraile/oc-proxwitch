@@ -17,5 +17,7 @@ COPY --from=build /src/migrations /app/migrations
 RUN mkdir -p /app/data && chown -R rotator:rotator /app/data
 
 USER rotator
-EXPOSE 8787
+ARG ROTATOR_PORT=8787
+ENV ROTATOR_PORT=${ROTATOR_PORT}
+EXPOSE ${ROTATOR_PORT}
 ENTRYPOINT ["/app/rotator"]

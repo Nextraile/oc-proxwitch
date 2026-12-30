@@ -12,6 +12,14 @@ generate:
 	cd frontend && npm run generate-api
 
 dev-backend:
+	@set -eu; \
+	if [ -f .env ]; then \
+		while IFS='=' read -r key value || [ -n "$$key" ]; do \
+			case "$$key" in ''|'#'*) continue ;; esac; \
+			case "$$key" in *[!A-Za-z0-9_]*) continue ;; esac; \
+			if ! printenv "$$key" >/dev/null 2>&1; then export "$$key=$$value"; fi; \
+		done < .env; \
+	fi; \
 	cd backend && go run ./cmd/rotator
 
 dev-frontend:
