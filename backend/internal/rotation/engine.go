@@ -10,10 +10,19 @@ import (
 	"unicode/utf8"
 
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/egress"
 	"rotator/backend/internal/observability"
 )
 
 const DefaultRotationWaitMax = 15 * time.Second
+
+// ErrNoLease is returned when no active egress lease is available.
+var ErrNoLease = errors.New("rotation: no active lease")
+
+// Burner records a burned IP synchronously.
+type Burner interface {
+	Burn(ctx context.Context, ip domain.IP, reason domain.BurnReason) error
+}
 
 // Store persists rotation jobs.
 type Store interface {
@@ -25,6 +34,7 @@ type Store interface {
 // EngineOptions configures an Engine.
 type EngineOptions struct {
 	ActiveIP *domain.IP
+	Burner   Burner
 	Now      func() time.Time
 	Events   observability.EventBus
 }
@@ -35,10 +45,12 @@ type Engine struct {
 	search *Searcher
 	now    func() time.Time
 	events observability.EventBus
+	burner Burner
 
-	mu       sync.Mutex
-	active   *job
-	activeIP *domain.IP
+	mu           sync.Mutex
+	active       *job
+	currentLease egress.Lease
+	hasLease     bool
 }
 
 type job struct {
@@ -59,13 +71,18 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	if now == nil {
 		now = time.Now
 	}
-	return &Engine{
-		store:    store,
-		search:   search,
-		now:      now,
-		events:   opts.Events,
-		activeIP: cloneIP(opts.ActiveIP),
-	}, nil
+	engine := &Engine{
+		store:  store,
+		search: search,
+		now:    now,
+		events: opts.Events,
+		burner: opts.Burner,
+	}
+	if opts.ActiveIP != nil {
+		engine.currentLease = egress.Lease{IP: string(*opts.ActiveIP)}
+		engine.hasLease = true
+	}
+	return engine, nil
 }
 
 // TriggerOptions configures a rotation job.
@@ -103,7 +120,7 @@ func (e *Engine) TriggerWithOptions(ctx context.Context, opts TriggerOptions) (d
 		ID:             id,
 		Trigger:        opts.Trigger,
 		Status:         domain.RotationStatusPending,
-		ActiveIPBefore: cloneIP(e.activeIP),
+		ActiveIPBefore: e.activeIPLocked(),
 		StartedAt:      now,
 		Note:           opts.Note,
 	}
@@ -141,7 +158,78 @@ func (e *Engine) CurrentRotationID() string {
 func (e *Engine) ActiveIP() *domain.IP {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return cloneIP(e.activeIP)
+	return e.activeIPLocked()
+}
+
+func (e *Engine) activeIPLocked() *domain.IP {
+	if !e.hasLease {
+		return nil
+	}
+	ip := domain.IP(e.currentLease.IP)
+	return &ip
+}
+
+// WaitForLease returns the active lease. If a rotation is in progress, it waits
+// up to timeout. If no lease is available (startup or failed rotation), it
+// returns ErrNoLease. A wait timeout returns context.DeadlineExceeded.
+func (e *Engine) WaitForLease(ctx context.Context, timeout time.Duration) (egress.Lease, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		e.mu.Lock()
+		if e.active == nil {
+			if !e.hasLease {
+				e.mu.Unlock()
+				return egress.Lease{}, ErrNoLease
+			}
+			lease := e.currentLease
+			e.mu.Unlock()
+			return lease, nil
+		}
+		done := e.active.done
+		e.mu.Unlock()
+
+		select {
+		case <-done:
+		case <-timer.C:
+			return egress.Lease{}, context.DeadlineExceeded
+		case <-ctx.Done():
+			return egress.Lease{}, ctx.Err()
+		}
+	}
+}
+
+// BurnAndRotateAsync burns the IP synchronously, then starts an asynchronous
+// rotation without waiting for it. An already-active rotation is accepted.
+func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domain.BurnReason) error {
+	if e.burner == nil {
+		return fmt.Errorf("rotation: burner is required")
+	}
+	if err := e.burner.Burn(ctx, domain.IP(ip), reason); err != nil {
+		return err
+	}
+
+	var oldLease egress.Lease
+	hadLease := false
+	e.mu.Lock()
+	if e.hasLease && e.currentLease.IP == ip {
+		oldLease = e.currentLease
+		e.currentLease = egress.Lease{}
+		e.hasLease = false
+		hadLease = true
+	}
+	e.mu.Unlock()
+	if hadLease {
+		_ = closeLease(oldLease)
+	}
+
+	if _, err := e.TriggerWithOptions(ctx, TriggerOptions{Trigger: domain.TriggerReactive}); err != nil {
+		if errors.Is(err, domain.ErrRotationInProgress) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // WaitForCompletion waits for a rotation, returning context.DeadlineExceeded after timeout (R17).
@@ -185,7 +273,7 @@ func (e *Engine) WaitForCompletion(ctx context.Context, id string, timeout time.
 func (e *Engine) run(ctx context.Context, j *job) {
 	e.mu.Lock()
 	rot := cloneRotation(j.current)
-	activeBefore := cloneIP(e.activeIP)
+	activeBefore := e.activeIPLocked()
 	e.mu.Unlock()
 
 	rot.Status = domain.RotationStatusSearching
@@ -207,15 +295,24 @@ func (e *Engine) run(ctx context.Context, j *job) {
 	rot.CompletedAt = &now
 
 	if searchErr == nil {
+		candidateIP := domain.IP(candidate.IP)
 		rot.Status = domain.RotationStatusSucceeded
-		rot.ActiveIPAfter = cloneIP(&candidate)
+		rot.ActiveIPAfter = cloneIP(&candidateIP)
 		if err := e.store.Update(ctx, rot); err == nil {
 			e.mu.Lock()
-			e.activeIP = cloneIP(&candidate)
+			oldLease := e.currentLease
+			hadOldLease := e.hasLease
+			e.currentLease = candidate
+			e.hasLease = true
 			e.mu.Unlock()
+			if hadOldLease {
+				_ = closeLease(oldLease)
+			}
+		} else {
+			_ = closeLease(candidate)
 		}
-		e.publish(observability.NewRotationSucceededEvent(rot.ID, string(candidate), attempts))
-		e.publish(observability.NewIPActivatedEvent(string(candidate)))
+		e.publish(observability.NewRotationSucceededEvent(rot.ID, string(candidateIP), attempts))
+		e.publish(observability.NewIPActivatedEvent(string(candidateIP)))
 	} else {
 		code := domain.RotationErrorEgressSourceFailed
 		if errors.Is(searchErr, domain.ErrNoValidCandidate) {

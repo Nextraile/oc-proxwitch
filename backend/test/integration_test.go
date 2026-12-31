@@ -23,6 +23,7 @@ import (
 	"rotator/backend/internal/api/jsonapi"
 	"rotator/backend/internal/api/sse"
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/egress"
 	"rotator/backend/internal/observability"
 	"rotator/backend/internal/observability/metrics"
 	"rotator/backend/internal/pool"
@@ -36,18 +37,22 @@ type scriptedEgress struct {
 	calls int
 }
 
-func (e *scriptedEgress) Obtain(ctx context.Context) (string, error) {
+func (e *scriptedEgress) Acquire(ctx context.Context) (egress.Lease, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return egress.Lease{}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.calls >= len(e.ips) {
-		return "", fmt.Errorf("scripted egress exhausted after %d calls", e.calls)
+		return egress.Lease{}, fmt.Errorf("scripted egress exhausted after %d calls", e.calls)
 	}
 	ip := e.ips[e.calls]
 	e.calls++
-	return ip, nil
+	return egress.Lease{
+		IP:          ip,
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("not used") },
+		Close:       func() error { return nil },
+	}, nil
 }
 
 type appOptions struct {
