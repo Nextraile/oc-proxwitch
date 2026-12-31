@@ -12,6 +12,7 @@ var configEnvKeys = []string{
 	"LOG_DIR",
 	"EGRESS_SOURCE",
 	"WARP_ROTATE_COMMAND",
+	"WARP_PROXY_ADDR",
 	"MANUAL_PROXY_FILE",
 	"ROTATION_MAX_ATTEMPTS",
 	"ROTATION_MIN_INTERVAL_MS",
@@ -73,6 +74,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.WarpRotateCommand != "warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect" {
 		t.Errorf("WarpRotateCommand = %q", cfg.WarpRotateCommand)
+	}
+	if cfg.WarpProxyAddr != "" {
+		t.Errorf("WarpProxyAddr = %q, want empty", cfg.WarpProxyAddr)
 	}
 	if cfg.ManualProxyFile != "./data/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q, want %q", cfg.ManualProxyFile, "./data/proxies.txt")
@@ -162,6 +166,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("LOG_DIR", "./custom-logs")
 	t.Setenv("EGRESS_SOURCE", "manual")
 	t.Setenv("WARP_ROTATE_COMMAND", "custom-rotate")
+	t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
 	t.Setenv("MANUAL_PROXY_FILE", "/tmp/proxies.txt")
 	t.Setenv("ROTATION_MAX_ATTEMPTS", "7")
 	t.Setenv("ROTATION_MIN_INTERVAL_MS", "250")
@@ -211,6 +216,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.WarpRotateCommand != "custom-rotate" {
 		t.Errorf("WarpRotateCommand = %q", cfg.WarpRotateCommand)
+	}
+	if cfg.WarpProxyAddr != "socks5://warp:1080" {
+		t.Errorf("WarpProxyAddr = %q", cfg.WarpProxyAddr)
 	}
 	if cfg.ManualProxyFile != "/tmp/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q", cfg.ManualProxyFile)
@@ -280,6 +288,36 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.GatewayUpstreamTimeout != 2500*time.Millisecond {
 		t.Errorf("GatewayUpstreamTimeout = %v, want 2.5s", cfg.GatewayUpstreamTimeout)
+	}
+}
+
+func TestLoadWarpStaticProxyValidation(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	t.Setenv("EGRESS_SOURCE", "warp")
+	t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() static proxy error = %v", err)
+	}
+	if cfg.WarpProxyAddr != "socks5://warp:1080" {
+		t.Fatalf("WarpProxyAddr = %q, want socks5://warp:1080", cfg.WarpProxyAddr)
+	}
+
+	invalid := []string{
+		"ftp://warp:1080",
+		"socks5://",
+		"http://",
+		"://missing",
+	}
+	for _, raw := range invalid {
+		clearConfigEnv(t)
+		t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+		t.Setenv("EGRESS_SOURCE", "warp")
+		t.Setenv("WARP_PROXY_ADDR", raw)
+		if _, err := Load(); err == nil {
+			t.Fatalf("Load() WARP_PROXY_ADDR=%q error = nil, want validation error", raw)
+		}
 	}
 }
 

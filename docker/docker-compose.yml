@@ -12,8 +12,11 @@ services:
         required: false
     environment:
       LOG_DIR: /app/logs
+      MANUAL_PROXY_FILE: /app/manual-data/proxies.txt
+      WARP_PROXY_ADDR: "${WARP_PROXY_ADDR:-socks5://warp:1080}"
     volumes:
       - ../logs:/app/logs
+      - ../data:/app/manual-data:ro
       - rotator-data:/app/data
     healthcheck:
       test:
@@ -61,5 +64,33 @@ services:
       retries: 10
       start_period: 5s
 
+  warp:
+    image: zhengxiongzhao/warp-svc:latest-micro
+    profiles: ["warp"]
+    restart: always
+    environment:
+      BIND_PORT: "1080"
+      LOG_LEVEL: error
+      WARP_AUTO_RESTART: "1"
+      WARP_MONITOR_INTERVAL: "30"
+    ports:
+      - "127.0.0.1:${WARP_SOCKS_PORT:-1080}:1080"
+    expose:
+      - "1080"
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.src_valid_mark: "1"
+    device_cgroup_rules:
+      - "c 10:200 rwm"
+    devices:
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - MKNOD
+      - AUDIT_WRITE
+    volumes:
+      - warp-data:/var/lib/cloudflare-warp
+
 volumes:
   rotator-data:
+  warp-data:

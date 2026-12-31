@@ -230,6 +230,9 @@ func run() error {
 func newEgressProvider(cfg config.Config) (egress.Provider, error) {
 	switch cfg.EgressSource {
 	case config.EgressSourceWarp:
+		if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
+			return warp.NewStaticProxy(cfg.WarpProxyAddr, nil), nil
+		}
 		return warp.New(cfg.WarpRotateCommand, lookupPublicIP), nil
 	case config.EgressSourceManual:
 		return manual.New(cfg.ManualProxyFile), nil
