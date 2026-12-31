@@ -11,13 +11,11 @@ This document records the upstream contract; it is not a business rule (see [`..
 | `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` |
 | `STREAM_TIMEOUT` | `600` seconds |
 | `OPENCODE_CLIENT_CHANNEL` | `latest` |
-| `OPENCODE_CLIENT_VERSION` | unset; fallback `2.6.7` |
+| `OPENCODE_CLIENT_VERSION` | `2.6.7` (env override wins over request headers; D2) |
 | `OPENCODE_CLIENT_NAME` | `cli` |
 | `OPENCODE_FREE_WORKSPACE` | `/workspace` |
 | `DEFAULT_MODEL` | `big-pickle` |
-| `OPENCODE_DEFAULT_MODEL` | `""` |
-
-The documented environment table lists `OPENCODE_CLIENT_VERSION` as `2.5.1`, while the code fallback is `2.6.7`. Code is the factual default.
+| `OPENCODE_DEFAULT_MODEL` | `big-pickle` (probe fallback only; client request bodies are not rewritten; D5) |
 
 ### Exposed Paths
 
@@ -147,7 +145,24 @@ The Go implementation uses `bogdanfinn/tls-client` with custom profiles built fr
 - A stream lease with TTL `STREAM_TIMEOUT + 60` is acquired before peeking and renewed every 30s while streaming; it is released when the stream ends.
 - Retry/refresh behavior defined here is limited compared with the project's rules: one `429` quota rotation retry and one `426` version-bump retry; upstream error statuses are mapped through `upstream_status_response` with safe diagnostic headers.
 
+## Live verification
+
+`backend/internal/gateway/live_test.go` has build tag `live` and is excluded from normal tests. It accepts only `OPENCODE_LIVE_PROXY=socks5://host:port` and skips when unset or unreachable; it uses `golang.org/x/net/proxy.SOCKS5` through the gateway lease dialer without importing `egress`, and does not re-run TLS fingerprint checks. It sends one request each through the gateway to `/v1/chat/completions` (explicit body with `"model":"big-pickle"`), `/v1/messages`, and `/v1/models`, records the actual statuses, and checks the OpenAI model-list shape `{"data":[{"id": ...}]}` without transforming any response.
+
+Procedure (see [Task 27 — Live upstream verification](../tasks/task-27-live-verification.md)):
+
+```bash
+cd backend && OPENCODE_LIVE_PROXY=socks5://127.0.0.1:1080 go test -tags live ./...
+```
+
+`OPENCODE_LIVE_PROXY` is not set and no WARP sidecar/proxy is available in this environment, so the test was **not run** on `2026-12-31T11:11:04Z`; no live statuses or model-shape results are recorded or fabricated. `OPENCODE_UPSTREAM_URL` is required by config with no fallback (`.env.example` example `https://opencode.ai/inference/openai/v1`); `OPENCODE_ANTHROPIC_URL` defaults to `https://opencode.ai/inference/anthropic/v1/messages` and `OPENCODE_MODELS_URL` defaults to `https://opencode.ai/inference/v1/models`. The test uses these env values/defaults and requires `OPENCODE_UPSTREAM_URL`.
+
+### Results
+
+| Timestamp (UTC) | Proxy | `/v1/chat/completions` | `/v1/messages` | `/v1/models` | Models shape | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-31T11:11:04Z | unavailable (`OPENCODE_LIVE_PROXY` unset) | not run | not run | not run | not run | Not run: no real proxy/sidecar available; no fake results. |
+
 ## Uncertainty
 
 - TLS verification is manual against `tls.peet.ws`; reference `curl_cffi 0.18.0` and Go match for all six profiles on JA3/JA3 hash/JA4/peetprint and `go-1.24` Akamai fingerprint/hash, but raw HTTP/2 frames differ (extra `INITIAL_WINDOW_SIZE` SETTINGS frame and stream priority `exclusive` flag), and `go-1.24` H2 settings reuse a `profiles.Chrome_133`-derived profile.
-- The environment table lists `OPENCODE_CLIENT_VERSION` as `2.5.1` while code uses fallback `2.6.7`; this document records the code value.
