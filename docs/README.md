@@ -1,7 +1,7 @@
 # Documentation
 
 This directory holds project knowledge: business rules, architecture,
-decisions, and tasks. It does NOT hold contributor workflow (that's
+decisions, tasks, and operations. It does NOT hold contributor workflow (that's
 `CONTRIBUTING.md`), agent behavior (that's `AGENTS.md`), or API contract
 (that's `api/openapi.yaml`).
 
@@ -112,12 +112,12 @@ and open an issue if the conflict reveals a missing decision.
 
 ## Size Limits
 
-Hard limits, CI-enforced by `make check-docs`. Exceeding any limit fails the check.
+Hard limits, CI-enforced by `make check-docs`. Exceeding any limit fails the check. `make check-docs` also requires every key in `.env.example` to be documented in `README.md`.
 
 | File | Hard limit |
 | :--- | :--- |
-| `AGENTS.md` | 100 lines |
-| `README.md` (root) | 250 lines |
+| `AGENTS.md` | 80 lines |
+| `README.md` (root) | 200 lines |
 | `CONTRIBUTING.md` | 150 lines |
 | Any `docs/**/*.md` | 300 lines |
 

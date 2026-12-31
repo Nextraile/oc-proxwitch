@@ -6,23 +6,25 @@ This document records the upstream contract; it is not a business rule (see [`..
 
 | Variable | Default |
 | :--- | :--- |
-| `OPENCODE_ZEN_TARGET_BASE` | `https://opencode.ai/inference/openai/v1` |
+| `OPENCODE_UPSTREAM_URL` | **required**, no config fallback; example `https://opencode.ai/inference/openai/v1` |
 | `OPENCODE_ANTHROPIC_URL` | `https://opencode.ai/inference/anthropic/v1/messages` |
 | `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` |
+| `OPENCODE_API_KEY` | `public` |
 | `STREAM_TIMEOUT` | `600` seconds |
 | `OPENCODE_CLIENT_CHANNEL` | `latest` |
-| `OPENCODE_CLIENT_VERSION` | `2.6.7` (env override wins over request headers; D2) |
+| `OPENCODE_CLIENT_VERSION` | `2.6.7`; env override wins over request headers (`x-opencode-version`, `User-Agent`); D2 |
 | `OPENCODE_CLIENT_NAME` | `cli` |
 | `OPENCODE_FREE_WORKSPACE` | `/workspace` |
-| `DEFAULT_MODEL` | `big-pickle` |
-| `OPENCODE_DEFAULT_MODEL` | `big-pickle` (probe fallback only; client request bodies are not rewritten; D5) |
+| `OPENCODE_DEFAULT_MODEL` | `big-pickle`; probe fallback only, client request bodies are not rewritten; D5/R20 |
+
+See [Live verification](#live-verification) for the `-tags live` procedure and recorded result status.
 
 ### Exposed Paths
 
 | Exposed path | Method | Upstream target |
 | :--- | :--- | :--- |
-| `/v1/chat/completions` | `POST` | `{OPENCODE_ZEN_TARGET_BASE}/chat/completions` |
-| `/v1/responses` | `POST` | `{OPENCODE_ZEN_TARGET_BASE}/responses` |
+| `/v1/chat/completions` | `POST` | `{OPENCODE_UPSTREAM_URL}/chat/completions` |
+| `/v1/responses` | `POST` | `{OPENCODE_UPSTREAM_URL}/responses` |
 | `/v1/messages` | `POST` | `OPENCODE_ANTHROPIC_URL` (Anthropic URL, not derived from the OpenAI base) |
 | `/v1/models` | `GET` | Proxied `OPENCODE_MODELS_URL`; no local catalog, no discovery worker |
 | `/health`, `/status` | `GET` | Local liveness/status |
@@ -58,7 +60,7 @@ Endpoint-family mapping matters: `/v1/messages` uses the Anthropic protocol and 
 | `anthropic-version`, `anthropic-beta` | Forwarded only for messages endpoint when value is a string without CR/LF; `anthropic-version` defaults to `2023-06-01` |
 | `authorization`, `x-api-key`, other `x-opencode-*` / `x-session-*` | Not forwarded; no blanket header copy |
 
-Version selection precedence: `OPENCODE_CLIENT_VERSION` env override, then valid `x-opencode-version`, then OpenCode `User-Agent`, then `OPENCODE_VERSION` fallback `2.6.7`.
+Version selection precedence: `OPENCODE_CLIENT_VERSION` env override, then valid `x-opencode-version`, then OpenCode `User-Agent`, then the `2.6.7` fallback.
 
 ### Headers Synthesized or Forwarded
 
@@ -126,7 +128,7 @@ Minted session ids follow `ses_<12 hex time chars><14 base62 chars>`.
 | `>= 2.0.0` and `< 2.1.3` | `bun-1.4.2` |
 | `>= 2.1.3` and future versions | `bun-1.4.4` |
 
-Invalid or missing input falls back to the `OPENCODE_VERSION` key (default `2.6.7`, selecting `bun-1.4.4`); if that is also not a valid semver, the selector returns `bun-1.4.4`. Upstream `426` retries once with the User-Agent minor version bumped (e.g. `1.15.4` to `1.16.0`), reselecting the profile.
+Invalid or missing input falls back to the `2.6.7` version default (selecting `bun-1.4.4`); if that is also not a valid semver, the selector returns `bun-1.4.4`. Upstream `426` retries once with the User-Agent minor version bumped (e.g. `1.15.4` to `1.16.0`), reselecting the profile.
 
 ### Implementation Direction
 
