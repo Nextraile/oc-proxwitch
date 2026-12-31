@@ -71,6 +71,7 @@ type Config struct {
 
 	OpenCodeUpstreamURL  string
 	OpenCodeAnthropicURL string
+	OpenCodeModelsURL    string
 	OpenCodeAPIKey       string
 
 	GatewayMaxRetries          int
@@ -103,6 +104,7 @@ const (
 	defaultBurnPurgeIntervalSecs = "60"
 
 	defaultOpenCodeAnthropicURL       = "https://opencode.ai/inference/anthropic/v1/messages"
+	defaultOpenCodeModelsURL          = "https://opencode.ai/inference/v1/models"
 	defaultOpenCodeAPIKey             = "public"
 	defaultGatewayMaxRetries          = "7"
 	defaultGatewayProbeThresholdBytes = "102400"
@@ -213,6 +215,10 @@ func Load() (Config, error) {
 	}
 	cfg.OpenCodeAnthropicURL = envOr("OPENCODE_ANTHROPIC_URL", defaultOpenCodeAnthropicURL)
 	if err := validateHTTPURL("OPENCODE_ANTHROPIC_URL", cfg.OpenCodeAnthropicURL); err != nil {
+		return Config{}, err
+	}
+	cfg.OpenCodeModelsURL = envOr("OPENCODE_MODELS_URL", defaultOpenCodeModelsURL)
+	if err := validateHTTPURL("OPENCODE_MODELS_URL", cfg.OpenCodeModelsURL); err != nil {
 		return Config{}, err
 	}
 	cfg.OpenCodeAPIKey = envOr("OPENCODE_API_KEY", defaultOpenCodeAPIKey)
