@@ -360,3 +360,150 @@ func TestEngineInvalidTrigger(t *testing.T) {
 		t.Fatalf("Trigger() error = %v, want ErrInvalidTrigger", err)
 	}
 }
+
+func TestStartupRotation_R18(t *testing.T) {
+	store := newMemStore()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(ctx context.Context) (string, error) {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+				return "203.0.113.40", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{})
+	ctx := context.Background()
+
+	rot, err := engine.Trigger(ctx, domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("startup Trigger() error = %v", err)
+	}
+	if rot.Trigger != domain.TriggerReactive {
+		t.Fatalf("startup rotation trigger = %q, want reactive", rot.Trigger)
+	}
+	waitForClosed(t, started)
+	if engine.ActiveIP() != nil {
+		t.Fatalf("ActiveIP = %v before rotation completion, want nil", *engine.ActiveIP())
+	}
+
+	releaseNow()
+	lease, err := engine.WaitForLease(ctx, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("WaitForLease() error = %v", err)
+	}
+	if lease.IP != "203.0.113.40" {
+		t.Fatalf("WaitForLease() IP = %q, want 203.0.113.40", lease.IP)
+	}
+	completed, err := engine.WaitForCompletion(ctx, rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("rotation status = %q, want succeeded", completed.Status)
+	}
+	store.mu.Lock()
+	rotationCount := len(store.rotations)
+	store.mu.Unlock()
+	if rotationCount != 1 {
+		t.Fatalf("rotation count = %d, want 1 startup rotation without manual trigger", rotationCount)
+	}
+}
+
+func TestStartupWaitForLeaseBeforeReady_R17(t *testing.T) {
+	newBlockingStartup := func(t *testing.T) (*Engine, *memStore, domain.Rotation, chan struct{}, func()) {
+		t.Helper()
+		store := newMemStore()
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var startOnce sync.Once
+		var releaseOnce sync.Once
+		releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+		searcher := mustSearcher(t, SearchOptions{
+			Egress: egressFunc(func(ctx context.Context) (string, error) {
+				startOnce.Do(func() { close(started) })
+				select {
+				case <-release:
+					return "203.0.113.41", nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}),
+			Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+			MaxAttempts: 2,
+		})
+		engine := mustEngine(t, store, searcher, EngineOptions{})
+		rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+		if err != nil {
+			t.Fatalf("startup Trigger() error = %v", err)
+		}
+		if rot.Trigger != domain.TriggerReactive {
+			t.Fatalf("startup rotation trigger = %q, want reactive", rot.Trigger)
+		}
+		waitForClosed(t, started)
+		return engine, store, rot, started, releaseNow
+	}
+
+	t.Run("succeeds_after_egress_release", func(t *testing.T) {
+		engine, _, rot, _, releaseNow := newBlockingStartup(t)
+		defer releaseNow()
+		type waitResult struct {
+			ip  string
+			err error
+		}
+		resultCh := make(chan waitResult, 1)
+		go func() {
+			lease, err := engine.WaitForLease(context.Background(), time.Second)
+			resultCh <- waitResult{ip: lease.IP, err: err}
+		}()
+		releaseNow()
+		result := <-resultCh
+		if result.err != nil {
+			t.Fatalf("WaitForLease() error = %v", result.err)
+		}
+		if result.ip != "203.0.113.41" {
+			t.Fatalf("WaitForLease() IP = %q, want 203.0.113.41", result.ip)
+		}
+		completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+		if err != nil {
+			t.Fatalf("WaitForCompletion() error = %v", err)
+		}
+		if completed.Status != domain.RotationStatusSucceeded {
+			t.Fatalf("rotation status = %q, want succeeded", completed.Status)
+		}
+	})
+
+	t.Run("deadline_exceeded_before_ready", func(t *testing.T) {
+		engine, _, rot, _, releaseNow := newBlockingStartup(t)
+		defer releaseNow()
+		lease, err := engine.WaitForLease(context.Background(), 20*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitForLease() error = %v, want context.DeadlineExceeded", err)
+		}
+		if lease.IP != "" {
+			t.Fatalf("WaitForLease() IP = %q, want empty on timeout", lease.IP)
+		}
+		if engine.ActiveIP() != nil {
+			t.Fatalf("ActiveIP = %v before rotation ready, want nil", *engine.ActiveIP())
+		}
+		releaseNow()
+		completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+		if err != nil {
+			t.Fatalf("WaitForCompletion() error = %v", err)
+		}
+		if completed.Status != domain.RotationStatusSucceeded {
+			t.Fatalf("rotation status = %q, want succeeded after release", completed.Status)
+		}
+	})
+}

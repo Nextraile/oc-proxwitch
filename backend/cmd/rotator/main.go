@@ -102,6 +102,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if _, err := engine.Trigger(ctx, domain.TriggerReactive); err != nil {
+		logger.Warn("startup rotation trigger failed", "error", err)
+	}
 
 	statusBuilder := observability.NewStatusBuilder(observability.StatusBuilderOptions{
 		EgressSource: string(cfg.EgressSource),
