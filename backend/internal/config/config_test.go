@@ -29,6 +29,8 @@ var configEnvKeys = []string{
 	"OPENCODE_ANTHROPIC_URL",
 	"OPENCODE_MODELS_URL",
 	"OPENCODE_API_KEY",
+	"OPENCODE_CLIENT_VERSION",
+	"OPENCODE_DEFAULT_MODEL",
 	"GATEWAY_MAX_RETRIES",
 	"GATEWAY_PROBE_THRESHOLD_BYTES",
 	"GATEWAY_PROBE_MAX_TOKENS",
@@ -122,6 +124,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.OpenCodeAPIKey != "public" {
 		t.Errorf("OpenCodeAPIKey = %q, want public", cfg.OpenCodeAPIKey)
 	}
+	if cfg.OpenCodeClientVersion != "2.6.7" {
+		t.Errorf("OpenCodeClientVersion = %q, want 2.6.7", cfg.OpenCodeClientVersion)
+	}
+	if cfg.OpenCodeDefaultModel != "big-pickle" {
+		t.Errorf("OpenCodeDefaultModel = %q, want big-pickle", cfg.OpenCodeDefaultModel)
+	}
 	if cfg.GatewayMaxRetries != 7 {
 		t.Errorf("GatewayMaxRetries = %d, want 7", cfg.GatewayMaxRetries)
 	}
@@ -167,6 +175,8 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("OPENCODE_ANTHROPIC_URL", "http://127.0.0.1:9999/anthropic/v1/messages")
 	t.Setenv("OPENCODE_MODELS_URL", "http://127.0.0.1:9999/models")
 	t.Setenv("OPENCODE_API_KEY", "test-key")
+	t.Setenv("OPENCODE_CLIENT_VERSION", "1.2.3")
+	t.Setenv("OPENCODE_DEFAULT_MODEL", "test-model")
 	t.Setenv("GATEWAY_MAX_RETRIES", "3")
 	t.Setenv("GATEWAY_PROBE_THRESHOLD_BYTES", "2048")
 	t.Setenv("GATEWAY_PROBE_MAX_TOKENS", "2")
@@ -239,6 +249,12 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.OpenCodeAPIKey != "test-key" {
 		t.Errorf("OpenCodeAPIKey = %q", cfg.OpenCodeAPIKey)
 	}
+	if cfg.OpenCodeClientVersion != "1.2.3" {
+		t.Errorf("OpenCodeClientVersion = %q, want 1.2.3", cfg.OpenCodeClientVersion)
+	}
+	if cfg.OpenCodeDefaultModel != "test-model" {
+		t.Errorf("OpenCodeDefaultModel = %q, want test-model", cfg.OpenCodeDefaultModel)
+	}
 	if cfg.GatewayMaxRetries != 3 {
 		t.Errorf("GatewayMaxRetries = %d, want 3", cfg.GatewayMaxRetries)
 	}
@@ -256,6 +272,52 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.GatewayUpstreamTimeout != 2500*time.Millisecond {
 		t.Errorf("GatewayUpstreamTimeout = %v, want 2.5s", cfg.GatewayUpstreamTimeout)
+	}
+}
+
+func TestLoadClientVersionDefaultAndOverride(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.OpenCodeClientVersion != "2.6.7" {
+		t.Fatalf("OpenCodeClientVersion default = %q, want 2.6.7", cfg.OpenCodeClientVersion)
+	}
+
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	t.Setenv("OPENCODE_CLIENT_VERSION", "1.2.3")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if cfg.OpenCodeClientVersion != "1.2.3" {
+		t.Fatalf("OpenCodeClientVersion override = %q, want 1.2.3", cfg.OpenCodeClientVersion)
+	}
+}
+
+func TestLoadDefaultModelDefaultAndOverride(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.OpenCodeDefaultModel != "big-pickle" {
+		t.Fatalf("OpenCodeDefaultModel default = %q, want big-pickle", cfg.OpenCodeDefaultModel)
+	}
+
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	t.Setenv("OPENCODE_DEFAULT_MODEL", "custom-model")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if cfg.OpenCodeDefaultModel != "custom-model" {
+		t.Fatalf("OpenCodeDefaultModel override = %q, want custom-model", cfg.OpenCodeDefaultModel)
 	}
 }
 

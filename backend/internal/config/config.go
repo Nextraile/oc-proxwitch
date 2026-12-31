@@ -69,10 +69,12 @@ type Config struct {
 	CORSAllowedOrigins []string
 	BurnPurgeInterval  time.Duration
 
-	OpenCodeUpstreamURL  string
-	OpenCodeAnthropicURL string
-	OpenCodeModelsURL    string
-	OpenCodeAPIKey       string
+	OpenCodeUpstreamURL   string
+	OpenCodeAnthropicURL  string
+	OpenCodeModelsURL     string
+	OpenCodeAPIKey        string
+	OpenCodeClientVersion string
+	OpenCodeDefaultModel  string
 
 	GatewayMaxRetries          int
 	GatewayProbeThresholdBytes int64
@@ -106,6 +108,8 @@ const (
 	defaultOpenCodeAnthropicURL       = "https://opencode.ai/inference/anthropic/v1/messages"
 	defaultOpenCodeModelsURL          = "https://opencode.ai/inference/v1/models"
 	defaultOpenCodeAPIKey             = "public"
+	defaultOpenCodeClientVersion      = "2.6.7"
+	defaultOpenCodeDefaultModel       = "big-pickle"
 	defaultGatewayMaxRetries          = "7"
 	defaultGatewayProbeThresholdBytes = "102400"
 	defaultGatewayProbeMaxTokens      = "1"
@@ -222,6 +226,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.OpenCodeAPIKey = envOr("OPENCODE_API_KEY", defaultOpenCodeAPIKey)
+	cfg.OpenCodeClientVersion = envOr("OPENCODE_CLIENT_VERSION", defaultOpenCodeClientVersion)
+	cfg.OpenCodeDefaultModel = envOr("OPENCODE_DEFAULT_MODEL", defaultOpenCodeDefaultModel)
 
 	cfg.GatewayMaxRetries, err = positiveIntFromEnv("GATEWAY_MAX_RETRIES", defaultGatewayMaxRetries)
 	if err != nil {
