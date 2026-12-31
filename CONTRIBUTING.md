@@ -69,20 +69,20 @@ Test naming convention: reference the business rule when applicable, e.g.,
 Delete branch after merge. Rebase on `main` before opening PR; do not merge `main` into the branch.
 Format: `<type>/<scope>-<short-slug>`
 
-- `type`: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `spec`
+- `type`: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`
 - `scope`: module or area (e.g., `pool`, `rotation`, `api`, `sse`, `docs`)
 - `short-slug`: 2–5 lowercase words, hyphenated
 
 Examples:
 - `fix/rotation-min-interval-r12`
-- `spec/burned-ips-add-manual-reason`
+- `docs/burned-ips-add-manual-reason`
 
 ## Commit conventions
 
 Format: `<type>(<scope>): <subject>`
-Types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `spec`.
+Types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
 Examples:
-- `spec(burned-ips): add manual reason to filter enum`
+- `docs(burned-ips): add manual reason to filter enum`
 - `feat(pool): add TTL-based auto-purge (R9)`
 
 One commit = one logical change. Each commit must pass `make test`.
