@@ -1,6 +1,6 @@
 # Business Rules
 
-> **Status:** v1.2
+> **Status:** v1.3
 > **Scope:** Local MVP, no authentication required
 > **Related documents:** [`architecture/README.md`](../architecture/README.md), [`decisions/README.md`](../decisions/README.md), [`openapi.yaml`](../../../api/openapi.yaml)
 
@@ -38,7 +38,7 @@ Domain rules R1–R21 for the IP rotator, grouped by topic, with reference table
 | R8 | A burned IP must not be selected as a candidate. | [flagging.md](./flagging.md) |
 | R9 | The burn list is purged automatically after each entry's TTL expires. | [flagging.md](./flagging.md) |
 | R10 | Manual purge is available. | [flagging.md](./flagging.md) |
-| R11 | Rotation triggers are reactive and manual only. | [triggers-and-search.md](./triggers-and-search.md) |
+| R11 | Rotation triggers are reactive, manual, and one startup trigger; no periodic rotation. | [triggers-and-search.md](./triggers-and-search.md) |
 | R12 | Minimum interval between requests to the egress source. | [triggers-and-search.md](./triggers-and-search.md) |
 | R13 | Candidate search continues until valid or max attempts is reached. | [triggers-and-search.md](./triggers-and-search.md) |
 | R14 | No token-consuming health checks; probe-first exception for large bodies (R20). | [triggers-and-search.md](./triggers-and-search.md) |

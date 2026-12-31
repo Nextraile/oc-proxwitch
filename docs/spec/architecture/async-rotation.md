@@ -17,6 +17,8 @@ stateDiagram-v2
 
 **Bounded wait (R17):** the request that triggered a rotation waits up to `ROTATION_WAIT_MAX_MS` for completion before retrying with the new IP. If exceeded, return `503` with `retry-after`; the rotation continues in the background.
 
+**Startup trigger (R11, R18):** after engine construction and before HTTP serving, `main` fires one asynchronous reactive rotation using the existing `reactive` trigger type. The HTTP listener starts immediately and does not wait for the rotation; requests wait via `WaitForLease` (R17) while the startup rotation is in progress. The trigger is one-shot; no periodic rotation or background timer is started.
+
 **Engine public surface for the data plane:**
 
 - `WaitForLease(ctx, timeout) (egress.Lease, error)` returns the active lease, waits up to `timeout` while a rotation is in progress, and returns an error when no lease is available (startup or failed rotation).
