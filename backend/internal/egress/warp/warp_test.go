@@ -3,6 +3,7 @@ package warp
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,4 +162,91 @@ func TestWarpAcquireRequiresLookup(t *testing.T) {
 	if _, err := provider.Acquire(context.Background()); err == nil {
 		t.Fatal("Acquire() error = nil, want lookup error")
 	}
+}
+
+func TestStaticProxyAcquireWithoutRotateCommand(t *testing.T) {
+	proxyURL := "socks5://warp:1080"
+	lookupCalled := false
+	provider := NewStaticProxy(proxyURL, func(_ context.Context, dial func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		lookupCalled = true
+		if dial == nil {
+			t.Fatal("lookup dial = nil, want proxy dialer")
+		}
+		return " 203.0.113.10 ", nil
+	})
+
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if !lookupCalled {
+		t.Fatal("lookup was not called")
+	}
+	if lease.IP != "203.0.113.10" {
+		t.Fatalf("Acquire() ip = %q, want 203.0.113.10", lease.IP)
+	}
+	if lease.DialContext == nil {
+		t.Fatal("Acquire() DialContext = nil, want proxy dialer")
+	}
+	if lease.Close == nil {
+		t.Fatal("Acquire() Close = nil, want close function")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("lease.Close() = %v", err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("second lease.Close() = %v", err)
+	}
+	if provider.Name() != "warp" {
+		t.Fatalf("Name() = %q, want warp", provider.Name())
+	}
+
+	second, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("second Acquire() error = %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	if second.IP != "203.0.113.10" {
+		t.Fatalf("second Acquire() ip = %q, want same static ip", second.IP)
+	}
+}
+
+func TestStaticProxyAcquireRejectsInvalidProxyAndLookupErrors(t *testing.T) {
+	t.Run("invalid_proxy_url", func(t *testing.T) {
+		provider := NewStaticProxy("ftp://warp:1080", func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+			return "203.0.113.10", nil
+		})
+		if _, err := provider.Acquire(context.Background()); err == nil {
+			t.Fatal("Acquire() error = nil, want invalid proxy error")
+		}
+	})
+
+	t.Run("empty_proxy_url", func(t *testing.T) {
+		provider := NewStaticProxy("", func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+			return "203.0.113.10", nil
+		})
+		if _, err := provider.Acquire(context.Background()); err == nil {
+			t.Fatal("Acquire() error = nil, want empty proxy error")
+		}
+	})
+
+	t.Run("lookup_failure", func(t *testing.T) {
+		lookupErr := errors.New("proxy unreachable")
+		provider := NewStaticProxy("socks5://warp:1080", func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+			return "", lookupErr
+		})
+		_, err := provider.Acquire(context.Background())
+		if !errors.Is(err, lookupErr) {
+			t.Fatalf("Acquire() error = %v, want wrapped lookup error", err)
+		}
+	})
+
+	t.Run("empty_lookup_ip", func(t *testing.T) {
+		provider := NewStaticProxy("socks5://warp:1080", func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+			return "   ", nil
+		})
+		if _, err := provider.Acquire(context.Background()); err == nil {
+			t.Fatal("Acquire() error = nil, want empty ip error")
+		}
+	})
 }
