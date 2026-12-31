@@ -234,6 +234,49 @@ func TestProbeMatchesFamilyAndModel_R20(t *testing.T) {
 	}
 }
 
+func TestProbeUsesConfiguredDefaultModel_R20(t *testing.T) {
+	const original = `{"messages":[{"role":"user","content":"hello configured model"}]}`
+	srv, rec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, call int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if call == 1 {
+			_, _ = w.Write([]byte(`{"probe":"ok"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"body":"ok"}`))
+	})
+	engine := newScriptedEngine(leaseForServer(t, "203.0.113.1", srv))
+	upstream := testUpstreamOptions()
+	upstream.DefaultModel = "configured-model"
+	gw, err := New(engine, Options{
+		Upstream:            upstream,
+		ProbeThresholdBytes: 16,
+		MaxRetryBodyBytes:   1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	res := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(original))
+	gw.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK || res.Body.String() != `{"body":"ok"}` {
+		t.Fatalf("response = %d %q, want 200 body response", res.Code, res.Body.String())
+	}
+	reqs := rec.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("upstream requests = %d, want probe then body", len(reqs))
+	}
+	assertProbeRequest(t, reqs[0], "/chat/completions", "configured-model", "messages")
+	if reqs[1].Body != original {
+		t.Fatalf("body request = %q, want original body without model rewrite", reqs[1].Body)
+	}
+	if burns := engine.burnsSnapshot(); len(burns) != 0 {
+		t.Fatalf("burns = %+v, want none", burns)
+	}
+}
+
 func TestProbeSkippedForUnknownFamily_R20(t *testing.T) {
 	const original = `{"model":"big-pickle","input":"hello padding padding"}`
 	srv, rec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {

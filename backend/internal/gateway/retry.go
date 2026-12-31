@@ -113,7 +113,7 @@ func (g *Gateway) handle(
 		}
 
 		if g.shouldProbe(plan, body) {
-			probeBody, ok, err := buildProbeBody(plan.Family, model, g.opts.ProbeMaxTokens)
+			probeBody, ok, err := g.forwarder.upstream.buildProbeBody(plan.Family, model, g.opts.ProbeMaxTokens)
 			if err != nil {
 				g.logger.WarnContext(ctx, "gateway probe build failed", "error", err)
 				writeBadGateway(w)

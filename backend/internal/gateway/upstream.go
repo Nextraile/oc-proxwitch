@@ -67,6 +67,7 @@ type UpstreamOptions struct {
 	ClientName      string
 	ClientVersion   string
 	VersionFallback string
+	DefaultModel    string
 }
 
 type profileDefinition struct {
@@ -87,6 +88,7 @@ type Upstream struct {
 	clientName   string
 	version      string
 	fallback     string
+	defaultModel string
 	profiles     map[string]profileDefinition
 }
 
@@ -225,6 +227,10 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 	if fallback == "" {
 		fallback = defaultClientVersion
 	}
+	defaultModel := strings.TrimSpace(opts.DefaultModel)
+	if defaultModel == "" {
+		defaultModel = defaultDefaultModel
+	}
 	u := &Upstream{
 		baseURL:      baseURL,
 		anthropicURL: anthropicURL,
@@ -234,6 +240,7 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 		clientName:   clientName,
 		version:      strings.TrimSpace(opts.ClientVersion),
 		fallback:     fallback,
+		defaultModel: defaultModel,
 		profiles:     make(map[string]profileDefinition, len(contractProfiles)),
 	}
 	for _, def := range contractProfiles {
@@ -584,9 +591,9 @@ func generateSessionID(now time.Time) string {
 }
 
 // buildProbeBody constructs the minimal family-specific probe payload (R20).
-func buildProbeBody(family EndpointFamily, model string, maxTokens int) ([]byte, bool, error) {
+func (u *Upstream) buildProbeBody(family EndpointFamily, model string, maxTokens int) ([]byte, bool, error) {
 	if model == "" {
-		model = defaultDefaultModel
+		model = u.defaultModel
 	}
 	var payload map[string]any
 	switch family {

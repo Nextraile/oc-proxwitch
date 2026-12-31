@@ -126,10 +126,12 @@ func run() error {
 	collector := metrics.New()
 	gatewayHandler, err := gateway.New(engine, gateway.Options{
 		Upstream: gateway.UpstreamOptions{
-			BaseURL:      cfg.OpenCodeUpstreamURL,
-			AnthropicURL: cfg.OpenCodeAnthropicURL,
-			ModelsURL:    cfg.OpenCodeModelsURL,
-			APIKey:       cfg.OpenCodeAPIKey,
+			BaseURL:       cfg.OpenCodeUpstreamURL,
+			AnthropicURL:  cfg.OpenCodeAnthropicURL,
+			ModelsURL:     cfg.OpenCodeModelsURL,
+			APIKey:        cfg.OpenCodeAPIKey,
+			ClientVersion: cfg.OpenCodeClientVersion,
+			DefaultModel:  cfg.OpenCodeDefaultModel,
 		},
 		MaxRetries:          cfg.GatewayMaxRetries,
 		ProbeThresholdBytes: cfg.GatewayProbeThresholdBytes,
