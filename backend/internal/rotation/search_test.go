@@ -9,12 +9,17 @@ import (
 	"time"
 
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/egress"
 )
 
 type egressFunc func(ctx context.Context) (string, error)
 
-func (f egressFunc) Obtain(ctx context.Context) (string, error) {
-	return f(ctx)
+func (f egressFunc) Acquire(ctx context.Context) (egress.Lease, error) {
+	ip, err := f(ctx)
+	if err != nil {
+		return egress.Lease{}, err
+	}
+	return egress.Lease{IP: ip, Close: func() error { return nil }}, nil
 }
 
 type poolFunc func(candidate, activeIP domain.IP) bool
@@ -83,8 +88,8 @@ func TestSearcherRetriesInvalidCandidates_R13(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error = %v", err)
 	}
-	if candidate != "203.0.113.3" {
-		t.Fatalf("Search() candidate = %q, want 203.0.113.3", candidate)
+	if candidate.IP != "203.0.113.3" {
+		t.Fatalf("Search() candidate = %q, want 203.0.113.3", candidate.IP)
 	}
 	if attempts != 3 {
 		t.Fatalf("Search() attempts = %d, want 3", attempts)
@@ -199,8 +204,8 @@ func TestSearcherMinIntervalAcrossSearches_R12(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Search() error = %v", err)
 	}
-	if candidate != "candidate-2" {
-		t.Fatalf("second Search() candidate = %q, want candidate-2", candidate)
+	if candidate.IP != "candidate-2" {
+		t.Fatalf("second Search() candidate = %q, want candidate-2", candidate.IP)
 	}
 	if len(obtained) != 2 {
 		t.Fatalf("obtained = %d, want 2", len(obtained))
