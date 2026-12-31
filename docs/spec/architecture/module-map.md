@@ -16,6 +16,7 @@
 | `pool/registry` | Burn list + TTL + purge (R6–R10) | Egress, HTTP |
 | `pool/selector` | Candidate eligibility (R2) | Egress, HTTP |
 | `egress` | Lease-based routing abstraction (`Provider`, `Lease` with IP + `DialContext` + `Close`) and adapters | Burn, retry, HTTP |
+| `gateway` | Data plane: `/v1/*` forwarding, R19 retry loop, R20 probe, R21 body limit, SSE streaming, upstream contract/TLS | Management API, pool, storage |
 | `storage/sqlite` | Connection, tx, migration runner | Business rules |
 | `observability/metrics` | Prometheus collectors | Business logic |
 | `observability/events` | In-process bus | Transport |
