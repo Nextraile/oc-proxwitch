@@ -45,16 +45,28 @@ func sequenceLookup(ips ...string) IPLookup {
 	}
 }
 
-func TestWarpObtainRunsCommandAndReturnsChangedIP(t *testing.T) {
+func TestWarpAcquireRunsCommandAndReturnsChangedLease(t *testing.T) {
 	logPath := installFakeWarpCLI(t)
 	provider := New(defaultRotateCommand, sequenceLookup("198.51.100.1", "203.0.113.10"))
 
-	ip, err := provider.Obtain(context.Background())
+	lease, err := provider.Acquire(context.Background())
 	if err != nil {
-		t.Fatalf("Obtain() error = %v", err)
+		t.Fatalf("Acquire() error = %v", err)
 	}
-	if ip != "203.0.113.10" {
-		t.Fatalf("Obtain() ip = %q, want 203.0.113.10", ip)
+	if lease.IP != "203.0.113.10" {
+		t.Fatalf("Acquire() ip = %q, want 203.0.113.10", lease.IP)
+	}
+	if lease.DialContext != nil {
+		t.Fatal("Acquire() DialContext = non-nil, want nil for TUN mode")
+	}
+	if lease.Close == nil {
+		t.Fatal("Acquire() Close = nil, want close function")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("lease.Close() = %v", err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("second lease.Close() = %v", err)
 	}
 	if provider.Name() != "warp" {
 		t.Fatalf("Name() = %q, want warp", provider.Name())
@@ -70,17 +82,47 @@ func TestWarpObtainRunsCommandAndReturnsChangedIP(t *testing.T) {
 	}
 }
 
-func TestWarpObtainReturnsErrIPUnchanged(t *testing.T) {
+func TestWarpAcquireProxyModeReturnsDialer(t *testing.T) {
 	installFakeWarpCLI(t)
-	provider := New(defaultRotateCommand, sequenceLookup("198.51.100.1", "198.51.100.1"))
+	provider := NewWithProxy(defaultRotateCommand, sequenceLookup("198.51.100.1", "203.0.113.10"), "http://127.0.0.1:40000")
 
-	_, err := provider.Obtain(context.Background())
-	if !errors.Is(err, egress.ErrIPUnchanged) {
-		t.Fatalf("Obtain() error = %v, want ErrIPUnchanged", err)
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if lease.IP != "203.0.113.10" {
+		t.Fatalf("Acquire() ip = %q, want 203.0.113.10", lease.IP)
+	}
+	if lease.DialContext == nil {
+		t.Fatal("Acquire() DialContext = nil, want proxy dialer")
+	}
+	if lease.Close == nil {
+		t.Fatal("Acquire() Close = nil, want close function")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("lease.Close() = %v", err)
 	}
 }
 
-func TestWarpObtainPropagatesCommandFailure(t *testing.T) {
+func TestWarpAcquireRejectsInvalidProxyConfiguration(t *testing.T) {
+	installFakeWarpCLI(t)
+	provider := NewWithProxy(defaultRotateCommand, sequenceLookup("198.51.100.1", "203.0.113.10"), "ftp://127.0.0.1:40000")
+	if _, err := provider.Acquire(context.Background()); err == nil {
+		t.Fatal("Acquire() error = nil, want invalid proxy error")
+	}
+}
+
+func TestWarpAcquireReturnsErrIPUnchanged(t *testing.T) {
+	installFakeWarpCLI(t)
+	provider := New(defaultRotateCommand, sequenceLookup("198.51.100.1", "198.51.100.1"))
+
+	_, err := provider.Acquire(context.Background())
+	if !errors.Is(err, egress.ErrIPUnchanged) {
+		t.Fatalf("Acquire() error = %v, want ErrIPUnchanged", err)
+	}
+}
+
+func TestWarpAcquirePropagatesCommandFailure(t *testing.T) {
 	installFakeWarpCLI(t)
 	t.Setenv("WARP_FAKE_FAIL", "1")
 	lookupCalls := 0
@@ -89,34 +131,34 @@ func TestWarpObtainPropagatesCommandFailure(t *testing.T) {
 		return "198.51.100.1", nil
 	})
 
-	_, err := provider.Obtain(context.Background())
+	_, err := provider.Acquire(context.Background())
 	if err == nil {
-		t.Fatal("Obtain() error = nil, want command failure")
+		t.Fatal("Acquire() error = nil, want command failure")
 	}
 	if !strings.Contains(err.Error(), "fake warp failure") {
-		t.Fatalf("Obtain() error = %v, want fake warp failure output", err)
+		t.Fatalf("Acquire() error = %v, want fake warp failure output", err)
 	}
 	if lookupCalls != 1 {
-		t.Fatalf("lookup calls = %d, want 1 (no lookup after failed rotate)", lookupCalls)
+		t.Fatalf("lookup calls = %d, want 1 (stops when rotate command fails)", lookupCalls)
 	}
 }
 
-func TestWarpObtainPropagatesLookupFailure(t *testing.T) {
+func TestWarpAcquirePropagatesLookupFailure(t *testing.T) {
 	installFakeWarpCLI(t)
 	lookupErr := errors.New("lookup failed")
 	provider := New(defaultRotateCommand, func(context.Context) (string, error) {
 		return "", lookupErr
 	})
 
-	_, err := provider.Obtain(context.Background())
+	_, err := provider.Acquire(context.Background())
 	if !errors.Is(err, lookupErr) {
-		t.Fatalf("Obtain() error = %v, want wrapped lookup error", err)
+		t.Fatalf("Acquire() error = %v, want wrapped lookup error", err)
 	}
 }
 
-func TestWarpObtainRequiresLookup(t *testing.T) {
+func TestWarpAcquireRequiresLookup(t *testing.T) {
 	provider := New(defaultRotateCommand, nil)
-	if _, err := provider.Obtain(context.Background()); err == nil {
-		t.Fatal("Obtain() error = nil, want lookup error")
+	if _, err := provider.Acquire(context.Background()); err == nil {
+		t.Fatal("Acquire() error = nil, want lookup error")
 	}
 }

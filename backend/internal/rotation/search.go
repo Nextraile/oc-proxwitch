@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/egress"
 )
 
 const (
@@ -15,9 +16,12 @@ const (
 	DefaultRotationMinInterval = 3 * time.Second
 )
 
-// Egress obtains a candidate egress IP from the configured source.
+// Lease aliases egress.Lease so rotation callers do not need to import egress.
+type Lease = egress.Lease
+
+// Egress acquires a candidate egress lease from the configured source.
 type Egress interface {
-	Obtain(ctx context.Context) (string, error)
+	Acquire(ctx context.Context) (egress.Lease, error)
 }
 
 // Pool checks whether a candidate satisfies R2.
@@ -100,43 +104,47 @@ func NewSearcher(opts SearchOptions) (*Searcher, error) {
 	}, nil
 }
 
-// Search returns the first eligible candidate, or ErrNoValidCandidate after MaxAttempts.
-func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (domain.IP, int, error) {
+// Search returns the first eligible candidate lease, or ErrNoValidCandidate after MaxAttempts.
+func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (egress.Lease, int, error) {
 	return s.SearchWithObserver(ctx, activeIP, nil)
 }
 
 // SearchWithObserver runs Search and reports every candidate evaluation.
-func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, observe AttemptObserver) (domain.IP, int, error) {
+func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, observe AttemptObserver) (egress.Lease, int, error) {
 	for attempt := 1; attempt <= s.maxAttempts; attempt++ {
 		if err := s.waitForEgress(ctx); err != nil {
-			return "", attempt - 1, err
+			return egress.Lease{}, attempt - 1, err
 		}
 
-		raw, err := s.egress.Obtain(ctx)
+		lease, err := s.egress.Acquire(ctx)
 		if err != nil {
-			return "", attempt, fmt.Errorf("%w: %w", domain.ErrEgressSourceFailed, err)
+			return egress.Lease{}, attempt, fmt.Errorf("%w: %w", domain.ErrEgressSourceFailed, err)
 		}
-		candidate := domain.IP(strings.TrimSpace(raw))
+		candidate := domain.IP(strings.TrimSpace(lease.IP))
 		if candidate == "" {
-			return "", attempt, fmt.Errorf("%w: empty candidate", domain.ErrEgressSourceFailed)
+			_ = closeLease(lease)
+			return egress.Lease{}, attempt, fmt.Errorf("%w: empty candidate", domain.ErrEgressSourceFailed)
 		}
 		if candidate == activeIP {
+			_ = closeLease(lease)
 			if observe != nil {
 				observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeUnchanged})
 			}
 			continue
 		}
 		if s.pool.IsEligible(candidate, activeIP) {
+			lease.IP = string(candidate)
 			if observe != nil {
 				observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeValid})
 			}
-			return candidate, attempt, nil
+			return lease, attempt, nil
 		}
+		_ = closeLease(lease)
 		if observe != nil {
 			observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeBurned})
 		}
 	}
-	return "", s.maxAttempts, fmt.Errorf("%w after %d attempts", domain.ErrNoValidCandidate, s.maxAttempts)
+	return egress.Lease{}, s.maxAttempts, fmt.Errorf("%w after %d attempts", domain.ErrNoValidCandidate, s.maxAttempts)
 }
 
 func (s *Searcher) waitForEgress(ctx context.Context) error {
@@ -156,4 +164,11 @@ func (s *Searcher) waitForEgress(ctx context.Context) error {
 	}
 	s.lastObtain = s.now()
 	return nil
+}
+
+func closeLease(lease egress.Lease) error {
+	if lease.Close == nil {
+		return nil
+	}
+	return lease.Close()
 }

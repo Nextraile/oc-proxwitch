@@ -11,6 +11,7 @@ import (
 
 	"rotator/backend/internal/api/jsonapi"
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/rotation"
 )
 
 type gatedEgress struct {
@@ -29,13 +30,13 @@ func newGatedEgress(ip string) *gatedEgress {
 	}
 }
 
-func (g *gatedEgress) Obtain(ctx context.Context) (string, error) {
+func (g *gatedEgress) Acquire(ctx context.Context) (rotation.Lease, error) {
 	g.startOnce.Do(func() { close(g.started) })
 	select {
 	case <-g.releaseCh:
-		return g.ip, nil
+		return rotation.Lease{IP: g.ip, Close: func() error { return nil }}, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return rotation.Lease{}, ctx.Err()
 	}
 }
 

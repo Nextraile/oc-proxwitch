@@ -3,8 +3,10 @@ package handler_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -350,8 +352,20 @@ func (e *testEnv) do(t *testing.T, method, target, body string) (*httptest.Respo
 
 type egressFunc func(context.Context) (string, error)
 
-func (f egressFunc) Obtain(ctx context.Context) (string, error) {
-	return f(ctx)
+func (f egressFunc) Acquire(ctx context.Context) (rotation.Lease, error) {
+	ip, err := f(ctx)
+	if err != nil {
+		return rotation.Lease{}, err
+	}
+	var once sync.Once
+	return rotation.Lease{
+		IP:          ip,
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("not used") },
+		Close: func() error {
+			once.Do(func() {})
+			return nil
+		},
+	}, nil
 }
 
 var (

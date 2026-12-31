@@ -15,7 +15,7 @@
 | `rotation/classifier` | Status → burn decision (R5) | Transport |
 | `pool/registry` | Burn list + TTL + purge (R6–R10) | Egress, HTTP |
 | `pool/selector` | Candidate eligibility (R2) | Egress, HTTP |
-| `egress` | `Provider` interface + adapters | Burn, retry, HTTP |
+| `egress` | Lease-based routing abstraction (`Provider`, `Lease` with IP + `DialContext` + `Close`) and adapters | Burn, retry, HTTP |
 | `storage/sqlite` | Connection, tx, migration runner | Business rules |
 | `observability/metrics` | Prometheus collectors | Business logic |
 | `observability/events` | In-process bus | Transport |

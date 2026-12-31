@@ -3,8 +3,10 @@ package manual
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"rotator/backend/internal/egress"
@@ -19,67 +21,126 @@ func writeProxyFile(t *testing.T, contents string) string {
 	return path
 }
 
-func TestManualObtainRoundRobin(t *testing.T) {
+func incrementingLookup(calls *int32) ExitIPLookup {
+	return func(_ context.Context, dial func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		if dial == nil {
+			return "", errors.New("dial context is nil")
+		}
+		n := atomic.AddInt32(calls, 1)
+		switch n {
+		case 1:
+			return "198.51.100.1", nil
+		case 2:
+			return "198.51.100.2", nil
+		default:
+			return "198.51.100.3", nil
+		}
+	}
+}
+
+func TestManualAcquireRoundRobinCachesExitIP(t *testing.T) {
 	path := writeProxyFile(t, `
 http://proxy1.example:8080
 
   socks5://proxy2.example:1080
 http://proxy3.example:3128
 `)
-	provider := New(path)
+	var lookupCalls int32
+	provider := NewWithLookup(path, incrementingLookup(&lookupCalls))
 	ctx := context.Background()
 
 	if provider.Name() != "manual" {
 		t.Fatalf("Name() = %q, want manual", provider.Name())
 	}
 	want := []string{
-		"http://proxy1.example:8080",
-		"socks5://proxy2.example:1080",
-		"http://proxy3.example:3128",
-		"http://proxy1.example:8080",
-		"socks5://proxy2.example:1080",
+		"198.51.100.1",
+		"198.51.100.2",
+		"198.51.100.3",
+		"198.51.100.1",
+		"198.51.100.2",
 	}
 	for i, expected := range want {
-		got, err := provider.Obtain(ctx)
+		lease, err := provider.Acquire(ctx)
 		if err != nil {
-			t.Fatalf("Obtain() call %d error = %v", i+1, err)
+			t.Fatalf("Acquire() call %d error = %v", i+1, err)
 		}
-		if got != expected {
-			t.Errorf("Obtain() call %d = %q, want %q", i+1, got, expected)
+		if lease.IP != expected {
+			t.Errorf("Acquire() call %d ip = %q, want %q", i+1, lease.IP, expected)
 		}
+		if lease.DialContext == nil {
+			t.Errorf("Acquire() call %d DialContext = nil, want proxy dialer", i+1)
+		}
+		if lease.Close == nil {
+			t.Errorf("Acquire() call %d Close = nil, want close function", i+1)
+		}
+		if err := lease.Close(); err != nil {
+			t.Errorf("Acquire() call %d Close() = %v", i+1, err)
+		}
+		if err := lease.Close(); err != nil {
+			t.Errorf("Acquire() call %d second Close() = %v", i+1, err)
+		}
+	}
+	if got := atomic.LoadInt32(&lookupCalls); got != 3 {
+		t.Fatalf("lookup calls = %d, want 3 (one per proxy, cached afterwards)", got)
 	}
 }
 
-func TestManualObtainMissingFile(t *testing.T) {
-	provider := New(filepath.Join(t.TempDir(), "missing.txt"))
-	if _, err := provider.Obtain(context.Background()); err == nil {
-		t.Fatal("Obtain() error = nil, want missing file error")
+func TestManualAcquireMissingFile(t *testing.T) {
+	provider := NewWithLookup(filepath.Join(t.TempDir(), "missing.txt"), incrementingLookup(new(int32)))
+	if _, err := provider.Acquire(context.Background()); err == nil {
+		t.Fatal("Acquire() error = nil, want missing file error")
 	}
 }
 
-func TestManualObtainEmptyFile(t *testing.T) {
+func TestManualAcquireEmptyFile(t *testing.T) {
 	path := writeProxyFile(t, "\n# comment only\n   \n")
-	provider := New(path)
-	_, err := provider.Obtain(context.Background())
+	provider := NewWithLookup(path, incrementingLookup(new(int32)))
+	_, err := provider.Acquire(context.Background())
 	if !errors.Is(err, egress.ErrNoProxies) {
-		t.Fatalf("Obtain() error = %v, want ErrNoProxies", err)
+		t.Fatalf("Acquire() error = %v, want ErrNoProxies", err)
 	}
 }
 
-func TestManualObtainInvalidProxyLine(t *testing.T) {
+func TestManualAcquireInvalidProxyLine(t *testing.T) {
 	path := writeProxyFile(t, "not-a-proxy\n")
-	provider := New(path)
-	if _, err := provider.Obtain(context.Background()); err == nil {
-		t.Fatal("Obtain() error = nil, want invalid proxy error")
+	provider := NewWithLookup(path, incrementingLookup(new(int32)))
+	if _, err := provider.Acquire(context.Background()); err == nil {
+		t.Fatal("Acquire() error = nil, want invalid proxy error")
 	}
 }
 
-func TestManualObtainRespectsCanceledContext(t *testing.T) {
+func TestManualAcquireRespectsCanceledContext(t *testing.T) {
 	path := writeProxyFile(t, "http://proxy.example:8080\n")
-	provider := New(path)
+	provider := NewWithLookup(path, incrementingLookup(new(int32)))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := provider.Obtain(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Obtain() error = %v, want context.Canceled", err)
+	if _, err := provider.Acquire(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Acquire() error = %v, want context.Canceled", err)
+	}
+}
+
+func TestManualAcquireLookupErrorNotCached(t *testing.T) {
+	path := writeProxyFile(t, "http://proxy.example:8080\n")
+	lookupErr := errors.New("exit check failed")
+	calls := 0
+	provider := NewWithLookup(path, func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", lookupErr
+		}
+		return "198.51.100.9", nil
+	})
+	if _, err := provider.Acquire(context.Background()); !errors.Is(err, lookupErr) {
+		t.Fatalf("Acquire() error = %v, want lookup error", err)
+	}
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("second Acquire() error = %v", err)
+	}
+	if lease.IP != "198.51.100.9" {
+		t.Fatalf("second Acquire() ip = %q, want 198.51.100.9", lease.IP)
+	}
+	if calls != 2 {
+		t.Fatalf("lookup calls = %d, want 2", calls)
 	}
 }
