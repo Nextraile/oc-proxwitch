@@ -19,6 +19,7 @@ Architecture design of the IP rotator: monorepo layout, backend module map, runt
 | [spec-first-workflow.md](./spec-first-workflow.md) | Spec-first workflow |
 | [database.md](./database.md) | Database |
 | [test-strategy.md](./test-strategy.md) | Test strategy |
+| [upstream-contract.md](./upstream-contract.md) | Upstream contract |
 
 *End of architecture document.*
 
