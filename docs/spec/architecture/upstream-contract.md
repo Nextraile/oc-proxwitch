@@ -1,0 +1,153 @@
+# Upstream Contract
+
+This document records the upstream contract; it is not a business rule (see [`../business-rules/README.md`](../business-rules/README.md)).
+
+## Upstream Endpoints and Environment
+
+| Variable | Default |
+| :--- | :--- |
+| `OPENCODE_ZEN_TARGET_BASE` | `https://opencode.ai/inference/openai/v1` |
+| `OPENCODE_ANTHROPIC_URL` | `https://opencode.ai/inference/anthropic/v1/messages` |
+| `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` |
+| `STREAM_TIMEOUT` | `600` seconds |
+| `OPENCODE_CLIENT_CHANNEL` | `latest` |
+| `OPENCODE_CLIENT_VERSION` | unset; fallback `2.6.7` |
+| `OPENCODE_CLIENT_NAME` | `cli` |
+| `OPENCODE_FREE_WORKSPACE` | `/workspace` |
+| `DEFAULT_MODEL` | `big-pickle` |
+| `OPENCODE_DEFAULT_MODEL` | `""` |
+
+The documented environment table lists `OPENCODE_CLIENT_VERSION` as `2.5.1`, while the code fallback is `2.6.7`. Code is the factual default.
+
+### Exposed Paths
+
+| Exposed path | Method | Upstream target |
+| :--- | :--- | :--- |
+| `/v1/chat/completions` | `POST` | `{OPENCODE_ZEN_TARGET_BASE}/chat/completions` |
+| `/v1/responses` | `POST` | `{OPENCODE_ZEN_TARGET_BASE}/responses` |
+| `/v1/messages` | `POST` | `OPENCODE_ANTHROPIC_URL` (Anthropic URL, not derived from the OpenAI base) |
+| `/v1/models` | `GET` | Proxied `OPENCODE_MODELS_URL`; no local catalog, no discovery worker |
+| `/health`, `/status` | `GET` | Local liveness/status |
+| `/health/egress` | `GET` | Local readiness check; `503` when egress is the direct host path |
+| `/metrics` | `GET` | Local metrics (JSON or Prometheus by `Accept`) |
+| `/dashboard`, `/dashboard/stats` | `GET` | Local dashboard/JSON |
+
+Auth: incoming client credentials are never forwarded. Upstream authentication uses `Authorization: Bearer public`; `/v1/messages` additionally sends `x-api-key: public`. Model catalog requests use `Authorization: Bearer public`.
+
+Request bodies are capped at `MAX_BODY_BYTES = 2_000_000`; larger bodies return `413`.
+
+### Model List
+
+- `/v1/models` proxies `GET OPENCODE_MODELS_URL` with the gateway auth and upstream headers; there is no local discovered-model catalog and no discovery worker.
+- The model list response is returned as received from the proxied endpoint; the gateway does not apply a default-model fallback.
+- If dynamic or locally filtered model lists are required, add model discovery in a separate task.
+
+## Upstream Header Contract
+
+Endpoint-family mapping matters: `/v1/messages` uses the Anthropic protocol and URL; `/v1/responses` and `/v1/chat/completions` use the OpenAI base.
+
+### Inbound Fields Read
+
+| Client input | Behavior |
+| :--- | :--- |
+| `x-opencode-version` | Semver parsed for client version selection; not forwarded as a header |
+| `user-agent` | Only parsed for version if it starts with `opencode` and contains a semver segment |
+| `x-opencode-session-id` | Own session if valid `^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$` |
+| `x-opencode-session`, `x-session-affinity`, `x-session-id` | Root/affinity session in that order |
+| `x-opencode-parent-session-id`, `x-parent-session-id` | Parent session; if valid, sent as both parent headers |
+| `x-opencode-project` | Used only if non-empty, no surrounding whitespace, no CR/LF/NUL; else `global` |
+| `b3`, `traceparent` | Kept only if both match regexes and trace/span ids agree; otherwise a matching pair is minted from `session_id` |
+| `anthropic-version`, `anthropic-beta` | Forwarded only for messages endpoint when value is a string without CR/LF; `anthropic-version` defaults to `2023-06-01` |
+| `authorization`, `x-api-key`, other `x-opencode-*` / `x-session-*` | Not forwarded; no blanket header copy |
+
+Version selection precedence: `OPENCODE_CLIENT_VERSION` env override, then valid `x-opencode-version`, then OpenCode `User-Agent`, then `OPENCODE_VERSION` fallback `2.6.7`.
+
+### Headers Synthesized or Forwarded
+
+| Outbound header | Value / rule |
+| :--- | :--- |
+| `Authorization` | `Bearer public` |
+| `Content-Type` | `application/json` |
+| `User-Agent` | `opencode/<OPENCODE_CLIENT_CHANNEL>/<version>/<OPENCODE_CLIENT_NAME>`, defaults `opencode/latest/2.6.7/cli` |
+| `b3`, `traceparent` | Preserved valid pair or minted pair |
+| `x-opencode-client` | `OPENCODE_CLIENT_NAME` (`cli`) |
+| `x-opencode-project` | Validated project or `global` |
+| `x-opencode-session` | Affinity/root session (defaults own session) |
+| `x-opencode-session-id` | Own session (defaults affinity/fallback/generated) |
+| `x-session-affinity`, `x-session-id` | Affinity/root session |
+| `Accept` | `*/*` |
+| `x-opencode-parent-session-id`, `x-parent-session-id` | Present only when a valid parent is supplied |
+| `x-api-key` | `public` for `/v1/messages` only |
+| `Host` | Target URL netloc |
+| `Accept-Encoding` | Go profile (`HTTP/2`): `gzip`; other profiles (HTTP/1.1): `gzip, deflate, br, zstd` |
+| `Connection` | Go profile: header removed; other profiles: `keep-alive` |
+
+Minted session ids follow `ses_<12 hex time chars><14 base62 chars>`.
+
+`SAFE_UPSTREAM_HEADERS` retained on proxied error replies: `content-type`, `retry-after`, `x-request-id`, `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset`, `cf-ray`; diagnostic forwarding excludes `content-type` and `retry-after` because they are handled separately. Sensitive log keys excluded: `authorization`, `api_key`, `apikey`, `token`, `password`, `secret`.
+
+## TLS Profile Contract
+
+`TLSClientProfile` is a frozen dataclass with fields `name: str`, `ja3: str`, `signature_algorithms: Tuple[str, ...]`, `http_version: CurlHttpVersion`. The contract uses `curl_cffi>=0.18.0` with explicit `http_version`, `ja3`, and `extra_fp["tls_signature_algorithms"]`; no `impersonate` preset is used. Session options also set `ACCEPT_ENCODING: "gzip, deflate, br, zstd"`, `TLS_STATUS_REQUEST: 1`, `TLS_SIGNED_CERT_TIMESTAMPS: 1`.
+
+### JA3 Constants
+
+| Constant | Value |
+| :--- | :--- |
+| `BUN_1_4_4_JA3` | `771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43,4588-29-23-24,0` |
+| `BUN_CLASSIC_PADDED_JA3` | `771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-21,29-23-24,0` |
+| `BUN_CLASSIC_UNPADDED_JA3` | `771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43,29-23-24,0` |
+| `GO_1_24_CURL_JA3` | `771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172,0-11-65281-23-18-5-10-13-16-43-51,4588-29-23-24-25,0` |
+
+`BUN_CLASSIC_UNPADDED_JA3` is the reference configuration input for `bun-1.3.0-to-1.3.13`; `curl_cffi 0.18.0` re-adds padding extension `21` at runtime, so the effective reference handshake is `BUN_CLASSIC_PADDED_JA3`.
+
+### Signature Algorithm Constants
+
+- `BUN_1_4_4_SIGNATURE_ALGORITHMS`: `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256`, `rsa_pkcs1_sha256`, `ecdsa_secp384r1_sha384`, `rsa_pss_rsae_sha384`, `rsa_pkcs1_sha384`, `rsa_pss_rsae_sha512`, `rsa_pkcs1_sha512`, `ed25519`, `ecdsa_secp521r1_sha512`, `rsa_pkcs1_sha1`.
+- `BUN_CLASSIC_SIGNATURE_ALGORITHMS`: `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256`, `rsa_pkcs1_sha256`, `ecdsa_secp384r1_sha384`, `rsa_pss_rsae_sha384`, `rsa_pkcs1_sha384`, `rsa_pss_rsae_sha512`, `rsa_pkcs1_sha512`, `rsa_pkcs1_sha1`.
+- `GO_1_24_SIGNATURE_ALGORITHMS`: `rsa_pss_rsae_sha256`, `ecdsa_secp256r1_sha256`, `ed25519`, `rsa_pss_rsae_sha384`, `rsa_pss_rsae_sha512`, `rsa_pkcs1_sha256`, `rsa_pkcs1_sha384`, `rsa_pkcs1_sha512`, `ecdsa_secp384r1_sha384`, `ecdsa_secp521r1_sha512`, `rsa_pkcs1_sha1`, `ecdsa_sha1`.
+
+### Profiles and Version Mapping
+
+| Profile name | JA3 constant | Signature constant | `http_version` |
+| :--- | :--- | :--- | :--- |
+| `go-1.24` | `GO_1_24_CURL_JA3` | `GO_1_24_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V2TLS` |
+| `bun-1.2.x` | `BUN_CLASSIC_PADDED_JA3` | `BUN_CLASSIC_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V1_1` |
+| `bun-1.3.0-to-1.3.13` | `BUN_CLASSIC_PADDED_JA3` (effective; reference config input `BUN_CLASSIC_UNPADDED_JA3`) | `BUN_CLASSIC_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V1_1` |
+| `bun-1.3.14` | `BUN_CLASSIC_PADDED_JA3` | `BUN_CLASSIC_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V1_1` |
+| `bun-1.4.2` | `BUN_1_4_4_JA3` | `BUN_CLASSIC_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V1_1` |
+| `bun-1.4.4` | `BUN_1_4_4_JA3` | `BUN_1_4_4_SIGNATURE_ALGORITHMS` | `CurlHttpVersion.V1_1` |
+
+| Detected OpenCode version | Selected profile |
+| :--- | :--- |
+| `< 0.0.53` | `go-1.24` |
+| `>= 0.0.53` and `< 0.15.0` | `bun-1.2.x` |
+| `>= 0.15.0` and `< 1.15.5` | `bun-1.3.0-to-1.3.13` |
+| `>= 1.15.5` and `< 1.19.4` | `bun-1.3.14` |
+| `>= 1.19.4` and `< 2.0.0` | `bun-1.4.4` |
+| `>= 2.0.0` and `< 2.1.3` | `bun-1.4.2` |
+| `>= 2.1.3` and future versions | `bun-1.4.4` |
+
+Invalid or missing input falls back to the `OPENCODE_VERSION` key (default `2.6.7`, selecting `bun-1.4.4`); if that is also not a valid semver, the selector returns `bun-1.4.4`. Upstream `426` retries once with the User-Agent minor version bumped (e.g. `1.15.4` to `1.16.0`), reselecting the profile.
+
+### Implementation Direction
+
+The Go implementation uses `bogdanfinn/tls-client` with custom profiles built from contract JA3/signature lists, not stdlib `crypto/tls`; this contract is the prerequisite for selecting the matching profile. The matching criterion is that the Go client reproduces the profile's JA3, signature algorithm list, and HTTP version per detected OpenCode version. A manual-only verifier (`backend/internal/gateway/fingerprint_manual_test.go`, build tag `manual`) compared Go profiles with reference `curl_cffi 0.18.0` configured with explicit `http_version`, `ja3`, `extra_fp["tls_signature_algorithms"]`, session options, and no `impersonate`, both hitting `https://tls.peet.ws/api/all`. All six profiles match reference JA3, JA3 hash, JA4, and peetprint hash; for `go-1.24`, the Akamai fingerprint (`1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p`, hash `52d84b11737d980aef856699f885ca86`) matches. Residual raw HTTP/2 frame differences remain: reference sent an extra `SETTINGS: INITIAL_WINDOW_SIZE = 1048576` frame and stream priority `exclusive=0` vs Go `exclusive=1`; gateway request headers per profile match this contract (`Accept-Encoding` and `Connection` rules), but raw frame equality is not claimed.
+
+## Streaming and SSE Behavior
+
+- Route bodies must be valid JSON objects up to `MAX_BODY_BYTES = 2_000_000`; invalid/oversized requests fail before forwarding.
+- `client_wants_stream` is read from `payload.get("stream", False)`. Free-tier shaping mutates all endpoints to `stream: true`; chat also sets `stream_options.include_usage = true`; `forward_upstream_request` forces `payload["stream"] = True`.
+- Upstream POST uses one fresh session per request/attempt, `stream=True`, `timeout=STREAM_TIMEOUT` default 600s.
+- When the client requested streaming, the response is `StreamingResponse` with `media_type="text/event-stream"` and headers `Cache-Control: no-cache`, `X-Accel-Buffering: no`, `Connection: keep-alive`.
+- Before sending stream headers, the proxy peeks up to four opening SSE lines (skipping leading blank lines, stopping at the first blank line). A first-frame error is converted to an HTTP error response; immediate EOF or stream error returns `502`.
+- Forwarding reassembles multi-line events with `_SseFramer`: lines buffered until a blank line, emitted as `b"\n".join(lines) + b"\n\n"`, with a final flush at EOF.
+- Blocking stream line reads run on a dedicated `ThreadPoolExecutor` sized by `STREAM_READ_WORKERS` (default `8`, clamped `1..64`).
+- When the client did not request streaming, the proxy consumes the upstream stream through endpoint-specific collectors and returns a single JSON `200` response.
+- A stream lease with TTL `STREAM_TIMEOUT + 60` is acquired before peeking and renewed every 30s while streaming; it is released when the stream ends.
+- Retry/refresh behavior defined here is limited compared with the project's rules: one `429` quota rotation retry and one `426` version-bump retry; upstream error statuses are mapped through `upstream_status_response` with safe diagnostic headers.
+
+## Uncertainty
+
+- TLS verification is manual against `tls.peet.ws`; reference `curl_cffi 0.18.0` and Go match for all six profiles on JA3/JA3 hash/JA4/peetprint and `go-1.24` Akamai fingerprint/hash, but raw HTTP/2 frames differ (extra `INITIAL_WINDOW_SIZE` SETTINGS frame and stream priority `exclusive` flag), and `go-1.24` H2 settings reuse a `profiles.Chrome_133`-derived profile.
+- The environment table lists `OPENCODE_CLIENT_VERSION` as `2.5.1` while code uses fallback `2.6.7`; this document records the code value.
