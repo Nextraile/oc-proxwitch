@@ -25,6 +25,15 @@ var configEnvKeys = []string{
 	"TTL_MANUAL",
 	"CORS_ALLOWED_ORIGINS",
 	"BURN_PURGE_INTERVAL_SECONDS",
+	"OPENCODE_UPSTREAM_URL",
+	"OPENCODE_ANTHROPIC_URL",
+	"OPENCODE_API_KEY",
+	"GATEWAY_MAX_RETRIES",
+	"GATEWAY_PROBE_THRESHOLD_BYTES",
+	"GATEWAY_PROBE_MAX_TOKENS",
+	"GATEWAY_PROBE_ENABLED",
+	"GATEWAY_MAX_RETRY_BODY_BYTES",
+	"GATEWAY_UPSTREAM_TIMEOUT_MS",
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -36,6 +45,7 @@ func clearConfigEnv(t *testing.T) {
 
 func TestLoadDefaults(t *testing.T) {
 	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
 
 	cfg, err := Load()
 	if err != nil {
@@ -99,6 +109,33 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.BurnPurgeInterval != 60*time.Second {
 		t.Errorf("BurnPurgeInterval = %v, want 60s", cfg.BurnPurgeInterval)
 	}
+	if cfg.OpenCodeUpstreamURL != "https://upstream.example/v1" {
+		t.Errorf("OpenCodeUpstreamURL = %q", cfg.OpenCodeUpstreamURL)
+	}
+	if cfg.OpenCodeAnthropicURL != "https://opencode.ai/inference/anthropic/v1/messages" {
+		t.Errorf("OpenCodeAnthropicURL = %q", cfg.OpenCodeAnthropicURL)
+	}
+	if cfg.OpenCodeAPIKey != "public" {
+		t.Errorf("OpenCodeAPIKey = %q, want public", cfg.OpenCodeAPIKey)
+	}
+	if cfg.GatewayMaxRetries != 7 {
+		t.Errorf("GatewayMaxRetries = %d, want 7", cfg.GatewayMaxRetries)
+	}
+	if cfg.GatewayProbeThresholdBytes != 102400 {
+		t.Errorf("GatewayProbeThresholdBytes = %d, want 102400", cfg.GatewayProbeThresholdBytes)
+	}
+	if cfg.GatewayProbeMaxTokens != 1 {
+		t.Errorf("GatewayProbeMaxTokens = %d, want 1", cfg.GatewayProbeMaxTokens)
+	}
+	if !cfg.GatewayProbeEnabled {
+		t.Error("GatewayProbeEnabled = false, want true")
+	}
+	if cfg.GatewayMaxRetryBodyBytes != 10485760 {
+		t.Errorf("GatewayMaxRetryBodyBytes = %d, want 10485760", cfg.GatewayMaxRetryBodyBytes)
+	}
+	if cfg.GatewayUpstreamTimeout != 120*time.Second {
+		t.Errorf("GatewayUpstreamTimeout = %v, want 120s", cfg.GatewayUpstreamTimeout)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -122,6 +159,15 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("TTL_MANUAL", "50")
 	t.Setenv("CORS_ALLOWED_ORIGINS", " http://localhost:5173 , https://example.test ")
 	t.Setenv("BURN_PURGE_INTERVAL_SECONDS", "15")
+	t.Setenv("OPENCODE_UPSTREAM_URL", "http://127.0.0.1:9999/v1")
+	t.Setenv("OPENCODE_ANTHROPIC_URL", "http://127.0.0.1:9999/anthropic/v1/messages")
+	t.Setenv("OPENCODE_API_KEY", "test-key")
+	t.Setenv("GATEWAY_MAX_RETRIES", "3")
+	t.Setenv("GATEWAY_PROBE_THRESHOLD_BYTES", "2048")
+	t.Setenv("GATEWAY_PROBE_MAX_TOKENS", "2")
+	t.Setenv("GATEWAY_PROBE_ENABLED", "false")
+	t.Setenv("GATEWAY_MAX_RETRY_BODY_BYTES", "4096")
+	t.Setenv("GATEWAY_UPSTREAM_TIMEOUT_MS", "2500")
 
 	cfg, err := Load()
 	if err != nil {
@@ -176,6 +222,33 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.BurnPurgeInterval != 15*time.Second {
 		t.Errorf("BurnPurgeInterval = %v", cfg.BurnPurgeInterval)
 	}
+	if cfg.OpenCodeUpstreamURL != "http://127.0.0.1:9999/v1" {
+		t.Errorf("OpenCodeUpstreamURL = %q", cfg.OpenCodeUpstreamURL)
+	}
+	if cfg.OpenCodeAnthropicURL != "http://127.0.0.1:9999/anthropic/v1/messages" {
+		t.Errorf("OpenCodeAnthropicURL = %q", cfg.OpenCodeAnthropicURL)
+	}
+	if cfg.OpenCodeAPIKey != "test-key" {
+		t.Errorf("OpenCodeAPIKey = %q", cfg.OpenCodeAPIKey)
+	}
+	if cfg.GatewayMaxRetries != 3 {
+		t.Errorf("GatewayMaxRetries = %d, want 3", cfg.GatewayMaxRetries)
+	}
+	if cfg.GatewayProbeThresholdBytes != 2048 {
+		t.Errorf("GatewayProbeThresholdBytes = %d, want 2048", cfg.GatewayProbeThresholdBytes)
+	}
+	if cfg.GatewayProbeMaxTokens != 2 {
+		t.Errorf("GatewayProbeMaxTokens = %d, want 2", cfg.GatewayProbeMaxTokens)
+	}
+	if cfg.GatewayProbeEnabled {
+		t.Error("GatewayProbeEnabled = true, want false")
+	}
+	if cfg.GatewayMaxRetryBodyBytes != 4096 {
+		t.Errorf("GatewayMaxRetryBodyBytes = %d, want 4096", cfg.GatewayMaxRetryBodyBytes)
+	}
+	if cfg.GatewayUpstreamTimeout != 2500*time.Millisecond {
+		t.Errorf("GatewayUpstreamTimeout = %v, want 2.5s", cfg.GatewayUpstreamTimeout)
+	}
 }
 
 func TestLoadInvalidValues(t *testing.T) {
@@ -204,11 +277,22 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "ttl manual negative", key: "TTL_MANUAL", value: "-5"},
 		{name: "cors empty", key: "CORS_ALLOWED_ORIGINS", value: " , "},
 		{name: "purge interval zero", key: "BURN_PURGE_INTERVAL_SECONDS", value: "0"},
+		{name: "upstream url missing", key: "OPENCODE_UPSTREAM_URL", value: " "},
+		{name: "upstream url invalid", key: "OPENCODE_UPSTREAM_URL", value: "ftp://bad"},
+		{name: "gateway max retries zero", key: "GATEWAY_MAX_RETRIES", value: "0"},
+		{name: "probe threshold zero", key: "GATEWAY_PROBE_THRESHOLD_BYTES", value: "0"},
+		{name: "probe max tokens zero", key: "GATEWAY_PROBE_MAX_TOKENS", value: "0"},
+		{name: "probe enabled invalid", key: "GATEWAY_PROBE_ENABLED", value: "maybe"},
+		{name: "max retry body zero", key: "GATEWAY_MAX_RETRY_BODY_BYTES", value: "0"},
+		{name: "upstream timeout zero", key: "GATEWAY_UPSTREAM_TIMEOUT_MS", value: "0"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			clearConfigEnv(t)
+			if tc.key != "OPENCODE_UPSTREAM_URL" {
+				t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+			}
 			t.Setenv(tc.key, tc.value)
 			if _, err := Load(); err == nil {
 				t.Fatalf("Load() with %s=%q: expected error", tc.key, tc.value)
