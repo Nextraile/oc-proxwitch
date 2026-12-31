@@ -75,6 +75,38 @@ func TestServerServeGracefulShutdown(t *testing.T) {
 	}
 }
 
+func TestRouterMountsGatewayAtV1(t *testing.T) {
+	noop := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	gateway := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(r.URL.Path))
+	})
+	router, err := NewRouter(Routes{
+		GetStatus:      noop,
+		StreamEvents:   noop,
+		ListBurnedIPs:  noop,
+		PurgeBurnedIPs: noop,
+		GetBurnedIP:    noop,
+		PurgeBurnedIP:  noop,
+		ListRotations:  noop,
+		CreateRotation: noop,
+		GetRotation:    noop,
+		GetMetrics:     noop,
+		GetHealth:      noop,
+		Gateway:        gateway,
+	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", http.NoBody))
+	if rec.Code != http.StatusAccepted || rec.Body.String() != "/v1/chat/completions" {
+		t.Fatalf("gateway route response = %d %q, want 202 /v1/chat/completions", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRouterWiresEventsRoute(t *testing.T) {
 	noop := func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

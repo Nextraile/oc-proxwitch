@@ -22,6 +22,7 @@ import (
 	"rotator/backend/internal/egress"
 	"rotator/backend/internal/egress/manual"
 	"rotator/backend/internal/egress/warp"
+	"rotator/backend/internal/gateway"
 	"rotator/backend/internal/observability"
 	"rotator/backend/internal/observability/metrics"
 	"rotator/backend/internal/pool"
@@ -120,6 +121,29 @@ func run() error {
 	})
 
 	collector := metrics.New()
+	gatewayHandler, err := gateway.New(engine, gateway.Options{
+		Upstream: gateway.UpstreamOptions{
+			BaseURL:      cfg.OpenCodeUpstreamURL,
+			AnthropicURL: cfg.OpenCodeAnthropicURL,
+			ModelsURL:    cfg.OpenCodeModelsURL,
+			APIKey:       cfg.OpenCodeAPIKey,
+		},
+		MaxRetries:          cfg.GatewayMaxRetries,
+		ProbeThresholdBytes: cfg.GatewayProbeThresholdBytes,
+		ProbeMaxTokens:      cfg.GatewayProbeMaxTokens,
+		DisableProbe:        !cfg.GatewayProbeEnabled,
+		MaxRetryBodyBytes:   cfg.GatewayMaxRetryBodyBytes,
+		UpstreamTimeout:     cfg.GatewayUpstreamTimeout,
+		RotationWaitMax:     cfg.RotationWaitMax,
+		TimeoutRetryMax:     cfg.TimeoutRetryMax,
+		TimeoutBackoffBase:  cfg.TimeoutBackoffBase,
+		TimeoutBackoffMax:   cfg.TimeoutBackoffMax,
+		Metrics:             collector,
+		Logger:              logger,
+	})
+	if err != nil {
+		return err
+	}
 	statusHandler := handler.NewStatusHandler(statusBuilder)
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})
 	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
@@ -153,6 +177,7 @@ func run() error {
 		GetRotation:    rotationHandler.Get,
 		GetMetrics:     metricsHandler.Metrics,
 		GetHealth:      metricsHandler.Health,
+		Gateway:        gatewayHandler.Handler(),
 	}, api.Options{
 		AllowedOrigins: cfg.CORSAllowedOrigins,
 		Logger:         logger,

@@ -27,6 +27,7 @@ var configEnvKeys = []string{
 	"BURN_PURGE_INTERVAL_SECONDS",
 	"OPENCODE_UPSTREAM_URL",
 	"OPENCODE_ANTHROPIC_URL",
+	"OPENCODE_MODELS_URL",
 	"OPENCODE_API_KEY",
 	"GATEWAY_MAX_RETRIES",
 	"GATEWAY_PROBE_THRESHOLD_BYTES",
@@ -115,6 +116,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.OpenCodeAnthropicURL != "https://opencode.ai/inference/anthropic/v1/messages" {
 		t.Errorf("OpenCodeAnthropicURL = %q", cfg.OpenCodeAnthropicURL)
 	}
+	if cfg.OpenCodeModelsURL != "https://opencode.ai/inference/v1/models" {
+		t.Errorf("OpenCodeModelsURL = %q", cfg.OpenCodeModelsURL)
+	}
 	if cfg.OpenCodeAPIKey != "public" {
 		t.Errorf("OpenCodeAPIKey = %q, want public", cfg.OpenCodeAPIKey)
 	}
@@ -161,6 +165,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("BURN_PURGE_INTERVAL_SECONDS", "15")
 	t.Setenv("OPENCODE_UPSTREAM_URL", "http://127.0.0.1:9999/v1")
 	t.Setenv("OPENCODE_ANTHROPIC_URL", "http://127.0.0.1:9999/anthropic/v1/messages")
+	t.Setenv("OPENCODE_MODELS_URL", "http://127.0.0.1:9999/models")
 	t.Setenv("OPENCODE_API_KEY", "test-key")
 	t.Setenv("GATEWAY_MAX_RETRIES", "3")
 	t.Setenv("GATEWAY_PROBE_THRESHOLD_BYTES", "2048")
@@ -228,6 +233,9 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.OpenCodeAnthropicURL != "http://127.0.0.1:9999/anthropic/v1/messages" {
 		t.Errorf("OpenCodeAnthropicURL = %q", cfg.OpenCodeAnthropicURL)
 	}
+	if cfg.OpenCodeModelsURL != "http://127.0.0.1:9999/models" {
+		t.Errorf("OpenCodeModelsURL = %q", cfg.OpenCodeModelsURL)
+	}
 	if cfg.OpenCodeAPIKey != "test-key" {
 		t.Errorf("OpenCodeAPIKey = %q", cfg.OpenCodeAPIKey)
 	}
@@ -279,6 +287,7 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "purge interval zero", key: "BURN_PURGE_INTERVAL_SECONDS", value: "0"},
 		{name: "upstream url missing", key: "OPENCODE_UPSTREAM_URL", value: " "},
 		{name: "upstream url invalid", key: "OPENCODE_UPSTREAM_URL", value: "ftp://bad"},
+		{name: "models url invalid", key: "OPENCODE_MODELS_URL", value: "ftp://bad"},
 		{name: "gateway max retries zero", key: "GATEWAY_MAX_RETRIES", value: "0"},
 		{name: "probe threshold zero", key: "GATEWAY_PROBE_THRESHOLD_BYTES", value: "0"},
 		{name: "probe max tokens zero", key: "GATEWAY_PROBE_MAX_TOKENS", value: "0"},

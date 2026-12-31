@@ -19,6 +19,7 @@ import (
 
 const (
 	defaultAnthropicURL  = "https://opencode.ai/inference/anthropic/v1/messages"
+	defaultModelsURL     = "https://opencode.ai/inference/v1/models"
 	defaultAPIKey        = "public"
 	defaultClientChannel = "latest"
 	defaultClientName    = "cli"
@@ -60,6 +61,7 @@ const (
 type UpstreamOptions struct {
 	BaseURL         string
 	AnthropicURL    string
+	ModelsURL       string
 	APIKey          string
 	ClientChannel   string
 	ClientName      string
@@ -79,6 +81,7 @@ type profileDefinition struct {
 type Upstream struct {
 	baseURL      string
 	anthropicURL string
+	modelsURL    string
 	apiKey       string
 	channel      string
 	clientName   string
@@ -199,6 +202,13 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 	if err := validateURL(anthropicURL); err != nil {
 		return nil, fmt.Errorf("gateway: anthropic URL: %w", err)
 	}
+	modelsURL := strings.TrimSpace(opts.ModelsURL)
+	if modelsURL == "" {
+		modelsURL = defaultModelsURL
+	}
+	if err := validateURL(modelsURL); err != nil {
+		return nil, fmt.Errorf("gateway: models URL: %w", err)
+	}
 	apiKey := strings.TrimSpace(opts.APIKey)
 	if apiKey == "" {
 		apiKey = defaultAPIKey
@@ -218,6 +228,7 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 	u := &Upstream{
 		baseURL:      baseURL,
 		anthropicURL: anthropicURL,
+		modelsURL:    modelsURL,
 		apiKey:       apiKey,
 		channel:      channel,
 		clientName:   clientName,
@@ -300,6 +311,8 @@ func (u *Upstream) Target(path, rawQuery string) (string, EndpointFamily, error)
 		return appendQuery(u.baseURL+"/responses", rawQuery), FamilyResponses, nil
 	case "/v1/messages":
 		return appendQuery(u.anthropicURL, rawQuery), FamilyMessages, nil
+	case "/v1/models":
+		return appendQuery(u.modelsURL, rawQuery), FamilyUnknown, nil
 	}
 	if strings.HasPrefix(path, "/v1/") {
 		rest := strings.TrimPrefix(path, "/v1/")
