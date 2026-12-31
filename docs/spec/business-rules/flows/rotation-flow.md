@@ -23,4 +23,4 @@ flowchart TD
     O -- No --> Q[Return to A<br/>with new IP]
 ```
 
-Note: there is no "probe" step. Validation occurs in "Retry user request" — a request that is already needed, not an additional one.
+Note: there is no "probe" step for bodies below `GATEWAY_PROBE_THRESHOLD_BYTES`. Validation occurs in "Retry user request" — a request that is already needed, not an additional one. For large bodies, the R20 probe-first exception applies.
