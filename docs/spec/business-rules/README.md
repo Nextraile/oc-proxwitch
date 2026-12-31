@@ -1,10 +1,10 @@
 # Business Rules
 
-> **Status:** Final v1.1
+> **Status:** v1.2
 > **Scope:** Local MVP, no authentication required
 > **Related documents:** [`architecture/README.md`](../architecture/README.md), [`decisions/README.md`](../decisions/README.md), [`openapi.yaml`](../../../api/openapi.yaml)
 
-Domain rules R1–R18 for the IP rotator, grouped by topic, with reference tables and flows.
+Domain rules R1–R21 for the IP rotator, grouped by topic, with reference tables and flows.
 
 ## Contents
 
@@ -16,6 +16,7 @@ Domain rules R1–R18 for the IP rotator, grouped by topic, with reference table
 | [triggers-and-search.md](./triggers-and-search.md) | Rules R11–R15: triggers, candidate search and validation |
 | [timeout.md](./timeout.md) | Rule R16: timeout backoff |
 | [async-and-startup.md](./async-and-startup.md) | Rules R17–R18: async wait bound and non-blocking startup |
+| [retry-and-probe.md](./retry-and-probe.md) | Rules R19–R21: bounded retry loop, probe-first large bodies, body buffering limit |
 | [reason-enum.md](./reason-enum.md) | Reason enum |
 | [ttl-defaults.md](./ttl-defaults.md) | TTL defaults |
 | [runtime-defaults.md](./runtime-defaults.md) | Runtime numeric defaults |
@@ -40,11 +41,14 @@ Domain rules R1–R18 for the IP rotator, grouped by topic, with reference table
 | R11 | Rotation triggers are reactive and manual only. | [triggers-and-search.md](./triggers-and-search.md) |
 | R12 | Minimum interval between requests to the egress source. | [triggers-and-search.md](./triggers-and-search.md) |
 | R13 | Candidate search continues until valid or max attempts is reached. | [triggers-and-search.md](./triggers-and-search.md) |
-| R14 | No token-consuming health checks. | [triggers-and-search.md](./triggers-and-search.md) |
+| R14 | No token-consuming health checks; probe-first exception for large bodies (R20). | [triggers-and-search.md](./triggers-and-search.md) |
 | R15 | No account signal. | [triggers-and-search.md](./triggers-and-search.md) |
 | R16 | Timeout does not burn the IP immediately. | [timeout.md](./timeout.md) |
 | R17 | Async rotation wait bound. | [async-and-startup.md](./async-and-startup.md) |
 | R18 | Startup is non-blocking. | [async-and-startup.md](./async-and-startup.md) |
+| R19 | Retry loop is bounded by failed candidate attempts. | [retry-and-probe.md](./retry-and-probe.md) |
+| R20 | Probe-first for large request bodies. | [retry-and-probe.md](./retry-and-probe.md) |
+| R21 | Body buffering limit for retry. | [retry-and-probe.md](./retry-and-probe.md) |
 
 *End of specification.*
 

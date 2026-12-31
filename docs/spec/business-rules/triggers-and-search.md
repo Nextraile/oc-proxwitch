@@ -10,10 +10,10 @@ The system must not request a new IP from the egress source faster than the mini
 When rotation yields an invalid candidate (burned or same as active IP), the system **must** retry (respecting the minimum interval R12) until a valid candidate is obtained. The upper bound is **attempt-count based**, not time-based.
 
 **R14. No token-consuming health checks.**
-Because Cloudflare WARP IPs are contested (many users share the IP pool), IP verification **must not** be performed by sending probe requests to OpenCode — that would consume quota. Instead:
-- A candidate is considered valid **only** based on R2 (not burned + different from active IP). No probe.
-- Actual validation happens when the **user request is retried**: if it succeeds, the IP is valid; if it fails with an IP-blamed reason, the IP is immediately burned and the search continues (back to R13).
-- Therefore, **no tokens are wasted on health checks** — every request sent is a user request that is actually needed.
+Because Cloudflare WARP IPs are contested (many users share the IP pool), standalone health-check probes to OpenCode **must not** be sent — they would consume quota. Validation follows the request body size:
+- **Body below `GATEWAY_PROBE_THRESHOLD_BYTES`.** No probe is sent. A candidate is considered valid **only** based on R2 (not burned + different from active IP). Actual validation happens when the **user request is retried**: if it succeeds, the IP is valid; if it fails with an IP-blamed reason, the IP is immediately burned and the search continues (back to R13). The body itself is sent and retried, so it is validated twice.
+- **Body at or above `GATEWAY_PROBE_THRESHOLD_BYTES`.** A minimal probe validates the candidate IP before the full body is sent, as defined in R20. The probe is part of the retry flow, not a standalone health check; a failing probe follows R20 (including R16 timeout retries on the same IP before burning). After the probe passes, the full body follows the R19 send/retry rules.
+- Therefore, **no tokens are wasted on unrelated health checks** — every request sent is either the user request itself or a probe required before a large body.
 
 **R15. No account signal.**
 Because this is free tier and limits are purely per-IP, repeated failures after rotate + retry are simply returned to the client.
