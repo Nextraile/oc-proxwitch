@@ -51,6 +51,7 @@ type Config struct {
 
 	EgressSource      EgressSource
 	WarpRotateCommand string
+	WarpProxyAddr     string
 	ManualProxyFile   string
 
 	RotationMaxAttempts int
@@ -125,6 +126,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		DBPath:            envOr("ROTATOR_DB_PATH", defaultDBPath),
 		WarpRotateCommand: envOr("WARP_ROTATE_COMMAND", defaultWarpRotateCommand),
+		WarpProxyAddr:     envOr("WARP_PROXY_ADDR", ""),
 		ManualProxyFile:   envOr("MANUAL_PROXY_FILE", defaultManualProxyFile),
 		LogLevel:          LogLevel(envOr("LOG_LEVEL", defaultLogLevel)),
 		LogDir:            envOr("LOG_DIR", defaultLogDir),
@@ -258,8 +260,13 @@ func Load() (Config, error) {
 	}
 	cfg.GatewayUpstreamTimeout = time.Duration(timeoutMS) * time.Millisecond
 
-	if cfg.EgressSource == EgressSourceWarp && strings.TrimSpace(cfg.WarpRotateCommand) == "" {
-		return Config{}, fmt.Errorf("WARP_ROTATE_COMMAND is required when EGRESS_SOURCE is warp")
+	if cfg.WarpProxyAddr != "" {
+		if err := validateProxyURL("WARP_PROXY_ADDR", cfg.WarpProxyAddr); err != nil {
+			return Config{}, err
+		}
+	}
+	if cfg.EgressSource == EgressSourceWarp && cfg.WarpProxyAddr == "" && strings.TrimSpace(cfg.WarpRotateCommand) == "" {
+		return Config{}, fmt.Errorf("WARP_ROTATE_COMMAND is required when EGRESS_SOURCE is warp and WARP_PROXY_ADDR is empty")
 	}
 	if cfg.EgressSource == EgressSourceManual && strings.TrimSpace(cfg.ManualProxyFile) == "" {
 		return Config{}, fmt.Errorf("MANUAL_PROXY_FILE is required when EGRESS_SOURCE is manual")
@@ -334,6 +341,14 @@ func validateHTTPURL(key, raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return fmt.Errorf("%s must be a valid http(s) URL, got %q", key, raw)
+	}
+	return nil
+}
+
+func validateProxyURL(key, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "socks5") {
+		return fmt.Errorf("%s must be a valid http:// or socks5:// proxy URL, got %q", key, raw)
 	}
 	return nil
 }

@@ -2,7 +2,7 @@
 check-docs:
 	./scripts/check-docs.sh
 
-.PHONY: install dev-backend dev-frontend test lint lint-spec build generate
+.PHONY: install dev-backend dev-frontend test lint lint-spec build generate check-warp
 install:
 	cd backend && go mod download
 	cd frontend && npm install
@@ -40,3 +40,11 @@ lint-spec:
 build:
 	cd backend && go build -o bin/rotator ./cmd/rotator
 	cd frontend && npm run build
+
+ifeq ($(OS),Windows_NT)
+check-warp:
+	@if where warp-cli >/dev/null 2>&1; then echo "warp-cli: found"; else echo "warp-cli: not found (optional; needed only for host WARP CLI mode)"; fi
+else
+check-warp:
+	@if command -v warp-cli >/dev/null 2>&1; then echo "warp-cli: found"; else echo "warp-cli: not found (optional; needed only for host WARP CLI mode)"; fi
+endif
