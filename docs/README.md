@@ -19,6 +19,7 @@ belongs, use the decision tree below.
 | Architecture | `docs/spec/architecture/` | How the system is built | Layout, module map, boundaries, async model, SSE, deploy, DB, tests | Business rules, rationale |
 | Decisions | `docs/spec/decisions/` | Why things are the way they are | ADR: context, options, decision, rationale (D1–D16) | "What" — that's architecture |
 | Tasks | `docs/spec/tasks/` | Executable work items | Dependencies, deliverables, acceptance criteria | How to execute (link to AGENTS) |
+| Operations | `docs/operations/` | How to verify and operate a deployment | Verification procedures, prerequisites, checklists | Business rules, API contract, rationale |
 | API contract | `api/openapi.yaml` | API surface | Endpoints, schemas, error shapes, event payloads | Business narrative, rationale |
 | Config reference | `.env.example` | Runtime config | Every env var with default + comment | Business rules, architecture |
 
@@ -37,6 +38,8 @@ New content?
 │  └─ docs/spec/decisions/D##-slug.md
 ├─ Work item (task, deliverable, acceptance)?
 │  └─ docs/spec/tasks/task-XX-slug.md
+├─ Verification or operations procedure (how to check a deployment)?
+│  └─ docs/operations/<topic>.md
 ├─ API surface (endpoint, schema, event)?
 │  └─ api/openapi.yaml
 ├─ Runtime config (env var)?
@@ -125,3 +128,4 @@ The line count is `wc -l` output. Blank lines and code fences count.
 See subdirectories:
 
 - [spec/](./spec/README.md) — business rules, architecture, decisions, tasks
+- [operations/e2e-verification.md](./operations/e2e-verification.md) — end-to-end verification procedure
