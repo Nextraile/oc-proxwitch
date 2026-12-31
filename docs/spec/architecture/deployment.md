@@ -34,7 +34,8 @@ The `warp` service is disabled by default and enabled with `--profile warp`.
 It uses `zhengxiongzhao/warp-svc:latest-micro` (documented `:latest-micro` tag)
 and exposes SOCKS5 on `warp:1080` inside the Compose network. It publishes the
 SOCKS5 port only on host loopback: `127.0.0.1:${WARP_SOCKS_PORT:-1080}:1080`
-(default `WARP_SOCKS_PORT=1080`).
+(default `WARP_SOCKS_PORT=1080`). See
+[Task 26 — WARP Docker integration](../tasks/task-26-warp-docker.md).
 
 The service requires:
 
