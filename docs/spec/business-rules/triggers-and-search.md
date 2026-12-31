@@ -1,7 +1,7 @@
 # Triggers and Search
 
-**R11. Rotation triggers are reactive and manual only.**
-No periodic rotation — as long as an IP remains usable, it stays active until burned.
+**R11. Rotation triggers are reactive, manual, and one startup trigger.**
+Rotation is triggered reactively (request failure), manually (`POST /api/v1/rotations`), or by one asynchronous reactive trigger at startup before serving. The startup trigger uses the existing reactive trigger type and does not block the HTTP listener (R18). No periodic rotation or background rotation timer is allowed — as long as an IP remains usable, it stays active until burned.
 
 **R12. Minimum interval between requests to the egress source.**
 The system must not request a new IP from the egress source faster than the minimum interval. This is **protection for the egress source** (WARP CLI can hang or be slow), **not** a business restriction. Cooldown **does not** stop the search for a valid IP.
