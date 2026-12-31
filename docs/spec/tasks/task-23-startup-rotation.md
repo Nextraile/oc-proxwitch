@@ -7,7 +7,7 @@
 
 - `backend/cmd/rotator/main.go`: after engine creation and before HTTP server listen, trigger one startup rotation asynchronously with `engine.Trigger(ctx, domain.TriggerReactive)` (or an internal helper). Trigger failure logs a warning and does not stop startup; the server listens immediately (R18).
 - `backend/internal/rotation/engine_test.go`: add `TestStartupRotation_R18` and `TestStartupWaitForLeaseBeforeReady_R17` using fake egress; assert no manual `POST /api/v1/rotations` is required, a lease eventually becomes available, and the timeout path returns `DeadlineExceeded`/`503` behavior per R17.
-- Uses one asynchronous startup reactive trigger; the R11 wording update permits this single startup trigger when implemented (see the R11 spec commit); no periodic rotation or background timer.
+- Uses one asynchronous startup reactive trigger as permitted by R11; the trigger uses the existing reactive trigger type and no periodic rotation or background timer is added.
 
 ## Acceptance Criteria
 
