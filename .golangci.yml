@@ -47,6 +47,21 @@ linters:
               desc: egress must not know rotation
             - pkg: rotator/backend/internal/api
               desc: egress must not know HTTP
+        gateway:
+          list-mode: lax
+          files:
+            - "**/internal/gateway/{**/,}*.go"
+          deny:
+            - pkg: rotator/backend/internal/api
+              desc: gateway must not know management API
+            - pkg: rotator/backend/internal/pool
+              desc: gateway must not import pool directly; burn via rotation
+            - pkg: rotator/backend/internal/storage
+              desc: gateway must not know storage
+            - pkg: rotator/backend/internal/egress
+              desc: gateway uses rotation.Lease via rotation
+            - pkg: rotator/backend/internal/config
+              desc: gateway receives options from cmd wiring
         storage:
           list-mode: lax
           files:

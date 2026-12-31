@@ -4,7 +4,7 @@
 > Each decision is recorded with context, options considered, and rationale.
 > Format follows the ADR (Architecture Decision Record) pattern.
 
-Architecture decision records D1–D17.
+Architecture decision records D1–D18.
 
 ## Contents
 
@@ -27,6 +27,7 @@ Architecture decision records D1–D17.
 | [D15-rotation-id-uuid.md](./D15-rotation-id-uuid.md) | D15. Rotation ID is UUID |
 | [D16-note-field-manual-rotation.md](./D16-note-field-manual-rotation.md) | D16. `note` field on manual rotation |
 | [D17-lease-abstraction.md](./D17-lease-abstraction.md) | D17. Egress provider returns a Lease (IP + DialContext) |
+| [D18-gateway-tls-lives-in-gateway.md](./D18-gateway-tls-lives-in-gateway.md) | D18. Upstream TLS configuration lives in gateway |
 
 *End of decisions log.*
 

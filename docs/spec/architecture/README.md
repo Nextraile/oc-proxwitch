@@ -13,6 +13,7 @@ Architecture design of the IP rotator: monorepo layout, backend module map, runt
 | [module-map.md](./module-map.md) | Backend SRP — module map |
 | [dependency-direction.md](./dependency-direction.md) | Dependency direction, boundary rules and repository placement |
 | [async-rotation.md](./async-rotation.md) | Async rotation model |
+| [gateway.md](./gateway.md) | Gateway data plane: forward, retry/probe, streaming |
 | [sse.md](./sse.md) | Real-time observability — SSE |
 | [frontend.md](./frontend.md) | Frontend structure |
 | [deployment.md](./deployment.md) | Deployment — always separate |

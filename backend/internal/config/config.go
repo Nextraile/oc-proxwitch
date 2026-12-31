@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -67,6 +68,17 @@ type Config struct {
 
 	CORSAllowedOrigins []string
 	BurnPurgeInterval  time.Duration
+
+	OpenCodeUpstreamURL  string
+	OpenCodeAnthropicURL string
+	OpenCodeAPIKey       string
+
+	GatewayMaxRetries          int
+	GatewayProbeThresholdBytes int64
+	GatewayProbeMaxTokens      int
+	GatewayProbeEnabled        bool
+	GatewayMaxRetryBodyBytes   int64
+	GatewayUpstreamTimeout     time.Duration
 }
 
 const (
@@ -89,6 +101,15 @@ const (
 	defaultTTLManual             = "86400"
 	defaultCORSAllowedOrigins    = "http://localhost:5173"
 	defaultBurnPurgeIntervalSecs = "60"
+
+	defaultOpenCodeAnthropicURL       = "https://opencode.ai/inference/anthropic/v1/messages"
+	defaultOpenCodeAPIKey             = "public"
+	defaultGatewayMaxRetries          = "7"
+	defaultGatewayProbeThresholdBytes = "102400"
+	defaultGatewayProbeMaxTokens      = "1"
+	defaultGatewayProbeEnabled        = "true"
+	defaultGatewayMaxRetryBodyBytes   = "10485760"
+	defaultGatewayUpstreamTimeoutMS   = "120000"
 )
 
 // Load reads and validates configuration from environment variables.
@@ -183,6 +204,45 @@ func Load() (Config, error) {
 	}
 	cfg.BurnPurgeInterval = time.Duration(purgeSeconds) * time.Second
 
+	cfg.OpenCodeUpstreamURL = envOr("OPENCODE_UPSTREAM_URL", "")
+	if cfg.OpenCodeUpstreamURL == "" {
+		return Config{}, fmt.Errorf("OPENCODE_UPSTREAM_URL is required")
+	}
+	if err := validateHTTPURL("OPENCODE_UPSTREAM_URL", cfg.OpenCodeUpstreamURL); err != nil {
+		return Config{}, err
+	}
+	cfg.OpenCodeAnthropicURL = envOr("OPENCODE_ANTHROPIC_URL", defaultOpenCodeAnthropicURL)
+	if err := validateHTTPURL("OPENCODE_ANTHROPIC_URL", cfg.OpenCodeAnthropicURL); err != nil {
+		return Config{}, err
+	}
+	cfg.OpenCodeAPIKey = envOr("OPENCODE_API_KEY", defaultOpenCodeAPIKey)
+
+	cfg.GatewayMaxRetries, err = positiveIntFromEnv("GATEWAY_MAX_RETRIES", defaultGatewayMaxRetries)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GatewayProbeThresholdBytes, err = positiveInt64FromEnv("GATEWAY_PROBE_THRESHOLD_BYTES", defaultGatewayProbeThresholdBytes)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GatewayProbeMaxTokens, err = positiveIntFromEnv("GATEWAY_PROBE_MAX_TOKENS", defaultGatewayProbeMaxTokens)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GatewayProbeEnabled, err = boolFromEnv("GATEWAY_PROBE_ENABLED", defaultGatewayProbeEnabled)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GatewayMaxRetryBodyBytes, err = positiveInt64FromEnv("GATEWAY_MAX_RETRY_BODY_BYTES", defaultGatewayMaxRetryBodyBytes)
+	if err != nil {
+		return Config{}, err
+	}
+	timeoutMS, err := positiveIntFromEnv("GATEWAY_UPSTREAM_TIMEOUT_MS", defaultGatewayUpstreamTimeoutMS)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GatewayUpstreamTimeout = time.Duration(timeoutMS) * time.Millisecond
+
 	if cfg.EgressSource == EgressSourceWarp && strings.TrimSpace(cfg.WarpRotateCommand) == "" {
 		return Config{}, fmt.Errorf("WARP_ROTATE_COMMAND is required when EGRESS_SOURCE is warp")
 	}
@@ -232,6 +292,35 @@ func nonNegativeIntFromEnv(key, fallback string) (int, error) {
 		return 0, fmt.Errorf("%s must not be negative, got %d", key, value)
 	}
 	return value, nil
+}
+
+func positiveInt64FromEnv(key, fallback string) (int64, error) {
+	raw := envOr(key, fallback)
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer, got %q", key, raw)
+	}
+	if value <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %d", key, value)
+	}
+	return value, nil
+}
+
+func boolFromEnv(key, fallback string) (bool, error) {
+	raw := envOr(key, fallback)
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean, got %q", key, raw)
+	}
+	return value, nil
+}
+
+func validateHTTPURL(key, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("%s must be a valid http(s) URL, got %q", key, raw)
+	}
+	return nil
 }
 
 func positiveSecondsFromEnv(key, fallback string) (time.Duration, error) {
