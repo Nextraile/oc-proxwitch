@@ -238,5 +238,11 @@ frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
 
+# Runtime logs
+logs/*
+!logs/.gitkeep
+!logs/backend/
+!logs/backend/.gitkeep
+
 # Runtime data
 data/
