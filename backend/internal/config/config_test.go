@@ -9,6 +9,7 @@ var configEnvKeys = []string{
 	"ROTATOR_PORT",
 	"ROTATOR_DB_PATH",
 	"LOG_LEVEL",
+	"LOG_DIR",
 	"EGRESS_SOURCE",
 	"WARP_ROTATE_COMMAND",
 	"MANUAL_PROXY_FILE",
@@ -63,6 +64,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.LogLevel != LogLevelInfo {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, LogLevelInfo)
+	}
+	if cfg.LogDir != "./logs" {
+		t.Errorf("LogDir = %q, want ./logs", cfg.LogDir)
 	}
 	if cfg.EgressSource != EgressSourceWarp {
 		t.Errorf("EgressSource = %q, want %q", cfg.EgressSource, EgressSourceWarp)
@@ -155,6 +159,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("ROTATOR_PORT", "9999")
 	t.Setenv("ROTATOR_DB_PATH", "/tmp/rotator-test.db")
 	t.Setenv("LOG_LEVEL", "debug")
+	t.Setenv("LOG_DIR", "./custom-logs")
 	t.Setenv("EGRESS_SOURCE", "manual")
 	t.Setenv("WARP_ROTATE_COMMAND", "custom-rotate")
 	t.Setenv("MANUAL_PROXY_FILE", "/tmp/proxies.txt")
@@ -197,6 +202,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.LogLevel != LogLevelDebug {
 		t.Errorf("LogLevel = %q", cfg.LogLevel)
+	}
+	if cfg.LogDir != "./custom-logs" {
+		t.Errorf("LogDir = %q", cfg.LogDir)
 	}
 	if cfg.EgressSource != EgressSourceManual {
 		t.Errorf("EgressSource = %q", cfg.EgressSource)
@@ -272,6 +280,29 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.GatewayUpstreamTimeout != 2500*time.Millisecond {
 		t.Errorf("GatewayUpstreamTimeout = %v, want 2.5s", cfg.GatewayUpstreamTimeout)
+	}
+}
+
+func TestLoadLogDirDefaultAndOverride(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.LogDir != "./logs" {
+		t.Fatalf("LogDir default = %q, want ./logs", cfg.LogDir)
+	}
+
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	t.Setenv("LOG_DIR", "./var/logs")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if cfg.LogDir != "./var/logs" {
+		t.Fatalf("LogDir override = %q, want ./var/logs", cfg.LogDir)
 	}
 }
 

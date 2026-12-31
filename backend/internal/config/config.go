@@ -47,6 +47,7 @@ type Config struct {
 	Port     int
 	DBPath   string
 	LogLevel LogLevel
+	LogDir   string
 
 	EgressSource      EgressSource
 	WarpRotateCommand string
@@ -88,6 +89,7 @@ const (
 	defaultPort                  = "8787"
 	defaultDBPath                = "./data/rotator.db"
 	defaultLogLevel              = "info"
+	defaultLogDir                = "./logs"
 	defaultEgressSource          = "warp"
 	defaultWarpRotateCommand     = "warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect"
 	defaultManualProxyFile       = "./data/proxies.txt"
@@ -125,6 +127,7 @@ func Load() (Config, error) {
 		WarpRotateCommand: envOr("WARP_ROTATE_COMMAND", defaultWarpRotateCommand),
 		ManualProxyFile:   envOr("MANUAL_PROXY_FILE", defaultManualProxyFile),
 		LogLevel:          LogLevel(envOr("LOG_LEVEL", defaultLogLevel)),
+		LogDir:            envOr("LOG_DIR", defaultLogDir),
 		EgressSource:      EgressSource(envOr("EGRESS_SOURCE", defaultEgressSource)),
 	}
 

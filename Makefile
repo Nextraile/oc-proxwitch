@@ -13,6 +13,7 @@ generate:
 
 dev-backend:
 	@set -eu; \
+	export LOG_DIR="$${LOG_DIR:-../logs}"; \
 	if [ -f .env ]; then \
 		while IFS='=' read -r key value || [ -n "$$key" ]; do \
 			case "$$key" in ''|'#'*) continue ;; esac; \
