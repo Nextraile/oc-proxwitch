@@ -1,6 +1,6 @@
 # Tasks
 
-> **Status:** Final v1.1
+> **Status:** v1.2
 > Tasks are ordered by dependency. Each task has acceptance criteria and
 > references to relevant business rules or decisions.
 >
@@ -30,6 +30,12 @@ Executable work items for AI agents, one file per task.
 | [task-14-frontend-page.md](./task-14-frontend-page.md) | Frontend page | Task 13 |
 | [task-15-integration-e2e.md](./task-15-integration-e2e.md) | Integration + E2E | Task 9, Task 14 |
 | [task-16-final-docs.md](./task-16-final-docs.md) | Final documentation | Task 15 |
+| [task-17-egress-lease-refactor.md](./task-17-egress-lease-refactor.md) | Egress lease refactor | Task 4, Task 5 |
+| [task-18-gateway-forward.md](./task-18-gateway-forward.md) | Gateway forward | Task 6, Task 17 |
+| [task-19-gateway-retry-probe.md](./task-19-gateway-retry-probe.md) | Gateway retry and probe | Task 18 |
+| [task-20-gateway-streaming.md](./task-20-gateway-streaming.md) | Gateway streaming | Task 19 |
+| [task-21-gateway-wiring.md](./task-21-gateway-wiring.md) | Gateway wiring | Task 18, Task 19, Task 20 |
+| [task-22-gateway-tests.md](./task-22-gateway-tests.md) | Gateway tests | Task 21 |
 
 ## Task ordering summary
 
@@ -37,9 +43,11 @@ Executable work items for AI agents, one file per task.
 Task 0 → Task 1 → Task 2 → Task 3 → Task 4 → Task 5 → Task 6 → Task 7 → Task 8 → Task 9
 Task 0 → Task 10 → Task 11 → Task 12 → Task 13 → Task 14
 Task 9 + Task 14 → Task 15 → Task 16
+Task 4 + Task 5 → Task 17 → Task 18 → Task 19 → Task 20 → Task 21 → Task 22
 ```
 
 Tasks 10–14 (frontend) can run in parallel with Tasks 2–9 (backend) after Task 0 and Task 7 are done.
+Tasks 17–22 add the gateway data plane; Task 18 also depends on Task 6 (metrics).
 
 *End of task list.*
 

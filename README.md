@@ -41,7 +41,8 @@ make dev-frontend
 
 Defaults match [`.env.example`](.env.example). `make dev-backend` safely loads
 repo-root `.env` if present (values are parsed literally; shell commands are
-not executed). Direct `go run ./cmd/rotator` reads process environment only.
+not executed). Direct `go run ./cmd/rotator` reads process environment only
+and requires `OPENCODE_UPSTREAM_URL`.
 `make dev-frontend` also reads repo-root `.env` for `ROTATOR_PORT`,
 `FRONTEND_PORT`, and proxy settings. Export variables in your shell to
 override `.env` values.
@@ -93,7 +94,8 @@ Optional frontend E2E smoke test: `cd frontend && npx playwright test`
 ## Configuration
 
 All runtime settings are environment variables. Defaults and descriptions
-below mirror [`.env.example`](.env.example).
+below mirror [`.env.example`](.env.example). `OPENCODE_UPSTREAM_URL` is
+required; the remaining gateway variables have defaults.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -106,7 +108,7 @@ below mirror [`.env.example`](.env.example).
 | `ROTATION_MAX_ATTEMPTS` | `5` | Maximum candidate search attempts (R13) |
 | `ROTATION_MIN_INTERVAL_MS` | `3000` | Minimum interval between requests to egress source, in ms (R12) |
 | `ROTATION_WAIT_MAX_MS` | `15000` | Maximum wait for async rotation completion, in ms (R17) |
-| `TIMEOUT_RETRY_MAX` | `3` | Timeout retries before burning the IP (R16) |
+| `TIMEOUT_RETRY_MAX` | `3` | Same-IP timeout retries before burning the IP (R16); gateway applies within one candidate attempt |
 | `TIMEOUT_BACKOFF_BASE_MS` | `1000` | Base timeout backoff, in ms; doubles each retry |
 | `TIMEOUT_BACKOFF_MAX_MS` | `8000` | Maximum timeout backoff, in ms |
 | `TTL_QUOTA_EXCEEDED` | `86400` | TTL for `quota_exceeded` burns, in seconds (24 hours) |
@@ -117,6 +119,16 @@ below mirror [`.env.example`](.env.example).
 | `FRONTEND_PORT` | `5173` | Vite dev/preview server port (also used by Docker Compose) |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated allowed origins for separate frontend deployment (D10) |
 | `BURN_PURGE_INTERVAL_SECONDS` | `60` | Interval for automatic burn-list purge ticker, in seconds |
+| `OPENCODE_UPSTREAM_URL` | (required) | Upstream OpenAI-compatible base URL (no endpoint path; gateway appends `/chat/completions`, `/responses`) |
+| `OPENCODE_ANTHROPIC_URL` | `https://opencode.ai/inference/anthropic/v1/messages` | Anthropic-protocol endpoint for `/v1/messages` |
+| `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` | Model catalog URL for `/v1/models` |
+| `OPENCODE_API_KEY` | `public` | Value for the upstream `Authorization: Bearer` header |
+| `GATEWAY_MAX_RETRIES` | `7` | Candidate attempts per request (R19); timeout retries bounded by `TIMEOUT_RETRY_MAX` |
+| `GATEWAY_PROBE_THRESHOLD_BYTES` | `102400` | Body size at or above which a probe runs first (R20) |
+| `GATEWAY_PROBE_MAX_TOKENS` | `1` | `max_tokens` sent in probe requests (R20) |
+| `GATEWAY_PROBE_ENABLED` | `true` | Set `false` to disable probe-first for large bodies (R20) |
+| `GATEWAY_MAX_RETRY_BODY_BYTES` | `10485760` | Maximum body size buffered for retry (R21) |
+| `GATEWAY_UPSTREAM_TIMEOUT_MS` | `120000` | Non-streaming upstream request timeout, in ms |
 
 Frontend dev/build also reads `VITE_API_PROXY_TARGET` (optional Vite `/api`
 proxy target override; default `http://localhost:${ROTATOR_PORT}`) and
