@@ -27,6 +27,9 @@ type Routes struct {
 	GetRotation    http.HandlerFunc
 	GetMetrics     http.HandlerFunc
 	GetHealth      http.HandlerFunc
+	// Gateway handles /v1/* data-plane traffic; it is mounted without
+	// OpenAPI validation because it is outside the management API spec.
+	Gateway http.Handler
 }
 
 // Options configures the API router and server.
@@ -42,7 +45,7 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 		return nil, err
 	}
 
-	mux := http.NewServeMux()
+	apiMux := http.NewServeMux()
 	entries := []struct {
 		pattern string
 		handler http.HandlerFunc
@@ -63,7 +66,13 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 		if entry.handler == nil {
 			return nil, fmt.Errorf("api: missing handler for %s", entry.pattern)
 		}
-		mux.Handle(entry.pattern, entry.handler)
+		apiMux.Handle(entry.pattern, entry.handler)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/", validator(apiMux))
+	if routes.Gateway != nil {
+		mux.Handle("/v1/", routes.Gateway)
 	}
 
 	logger := opts.Logger
@@ -71,7 +80,6 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 		logger = slog.Default()
 	}
 	var handler http.Handler = mux
-	handler = validator(handler)
 	handler = middleware.CORS(opts.AllowedOrigins)(handler)
 	handler = middleware.Recovery(logger)(handler)
 	handler = middleware.Logging(logger)(handler)
