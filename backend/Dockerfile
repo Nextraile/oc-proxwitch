@@ -8,16 +8,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/rotator
 
 FROM alpine:3
 
-RUN apk add --no-cache ca-certificates \
+RUN apk add --no-cache ca-certificates su-exec \
   && adduser -D -H -u 10001 rotator
 
 WORKDIR /app
 COPY --from=build /out/rotator /app/rotator
 COPY --from=build /src/migrations /app/migrations
-RUN mkdir -p /app/data && chown -R rotator:rotator /app/data
+COPY entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh \
+  && mkdir -p /app/logs/backend /app/data \
+  && chown -R rotator:rotator /app/logs /app/data
 
-USER rotator
 ARG ROTATOR_PORT=8787
 ENV ROTATOR_PORT=${ROTATOR_PORT}
 EXPOSE ${ROTATOR_PORT}
-ENTRYPOINT ["/app/rotator"]
+ENTRYPOINT ["/app/entrypoint.sh"]

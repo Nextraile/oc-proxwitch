@@ -36,6 +36,7 @@ type Routes struct {
 type Options struct {
 	AllowedOrigins []string
 	Logger         *slog.Logger
+	GatewayLogger  *slog.Logger
 }
 
 // NewRouter builds the API router with validation and cross-cutting middleware.
@@ -79,10 +80,14 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	gatewayLogger := opts.GatewayLogger
+	if gatewayLogger == nil {
+		gatewayLogger = logger
+	}
 	var handler http.Handler = mux
 	handler = middleware.CORS(opts.AllowedOrigins)(handler)
 	handler = middleware.Recovery(logger)(handler)
-	handler = middleware.Logging(logger)(handler)
+	handler = middleware.LoggingRoutes(logger, gatewayLogger)(handler)
 	return handler, nil
 }
 

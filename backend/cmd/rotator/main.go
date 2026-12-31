@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,7 +45,36 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	logger := newLogger(cfg.LogLevel)
+	logLevel := configSlogLevel(cfg.LogLevel)
+	backendLogDir := filepath.Join(cfg.LogDir, "backend")
+	apiLogger, closeAPI, err := observability.NewFileLogger(filepath.Join(backendLogDir, "api.log"), logLevel)
+	if err != nil {
+		return fmt.Errorf("api logger: %w", err)
+	}
+	defer func() {
+		if err := closeAPI(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	gatewayLogger, closeGateway, err := observability.NewFileLogger(filepath.Join(backendLogDir, "gateway.log"), logLevel)
+	if err != nil {
+		return fmt.Errorf("gateway logger: %w", err)
+	}
+	defer func() {
+		if err := closeGateway(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	rotationLogger, closeRotation, err := observability.NewFileLogger(filepath.Join(backendLogDir, "rotation.log"), logLevel)
+	if err != nil {
+		return fmt.Errorf("rotation logger: %w", err)
+	}
+	defer func() {
+		if err := closeRotation(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	logger := apiLogger
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -59,6 +89,8 @@ func run() error {
 	}
 
 	eventBus := observability.NewEventBus()
+	stopEventLogger := observability.StartEventLogger(ctx, eventBus, rotationLogger)
+	defer stopEventLogger()
 	registry, err := pool.NewRegistry(db, pool.Options{
 		TTLs: map[domain.BurnReason]time.Duration{
 			domain.BurnReasonQuotaExceeded:    cfg.TTLQuotaExceeded,
@@ -144,7 +176,7 @@ func run() error {
 		TimeoutBackoffBase:  cfg.TimeoutBackoffBase,
 		TimeoutBackoffMax:   cfg.TimeoutBackoffMax,
 		Metrics:             collector,
-		Logger:              logger,
+		Logger:              gatewayLogger,
 	})
 	if err != nil {
 		return err
@@ -186,6 +218,7 @@ func run() error {
 	}, api.Options{
 		AllowedOrigins: cfg.CORSAllowedOrigins,
 		Logger:         logger,
+		GatewayLogger:  gatewayLogger,
 	})
 	if err != nil {
 		return err
@@ -229,17 +262,15 @@ func lookupPublicIP(ctx context.Context) (string, error) {
 	return ip, nil
 }
 
-func newLogger(level config.LogLevel) *slog.Logger {
-	var slogLevel slog.Level
+func configSlogLevel(level config.LogLevel) slog.Level {
 	switch level {
 	case config.LogLevelDebug:
-		slogLevel = slog.LevelDebug
+		return slog.LevelDebug
 	case config.LogLevelWarn:
-		slogLevel = slog.LevelWarn
+		return slog.LevelWarn
 	case config.LogLevelError:
-		slogLevel = slog.LevelError
+		return slog.LevelError
 	default:
-		slogLevel = slog.LevelInfo
+		return slog.LevelInfo
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slogLevel}))
 }

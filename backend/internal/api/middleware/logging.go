@@ -3,6 +3,7 @@ package middleware
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -11,6 +12,26 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	return loggingWith(func(*http.Request) *slog.Logger { return logger })
+}
+
+// LoggingRoutes routes /v1/* access logs to gatewayLogger and all other paths to apiLogger.
+func LoggingRoutes(apiLogger, gatewayLogger *slog.Logger) func(http.Handler) http.Handler {
+	if apiLogger == nil {
+		apiLogger = slog.Default()
+	}
+	if gatewayLogger == nil {
+		gatewayLogger = apiLogger
+	}
+	return loggingWith(func(r *http.Request) *slog.Logger {
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			return gatewayLogger
+		}
+		return apiLogger
+	})
+}
+
+func loggingWith(selectLogger func(*http.Request) *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -25,7 +46,7 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 						status = http.StatusInternalServerError
 					}
 				}
-				logger.InfoContext(r.Context(), "http request",
+				selectLogger(r).InfoContext(r.Context(), "http request",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"status", status,

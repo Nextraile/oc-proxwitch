@@ -10,7 +10,10 @@ services:
       - ../.env.example
       - path: ../.env
         required: false
+    environment:
+      LOG_DIR: /app/logs
     volumes:
+      - ../logs:/app/logs
       - rotator-data:/app/data
     healthcheck:
       test:
@@ -36,6 +39,12 @@ services:
       - "${FRONTEND_PORT:-5173}:${FRONTEND_PORT:-5173}"
     environment:
       FRONTEND_PORT: "${FRONTEND_PORT:-5173}"
+    volumes:
+      - ../logs:/app/logs
+    command:
+      - sh
+      - -c
+      - "mkdir -p /app/logs && exec node node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port \"$${FRONTEND_PORT}\" >> /app/logs/frontend.log 2>&1"
     depends_on:
       backend:
         condition: service_healthy
