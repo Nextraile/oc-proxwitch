@@ -42,6 +42,19 @@ func (e EgressSource) Valid() bool {
 	return e == EgressSourceWarp || e == EgressSourceManual
 }
 
+// EgressMode controls whether outbound traffic requires a lease dialer.
+type EgressMode string
+
+const (
+	EgressModeProxy EgressMode = "proxy"
+	EgressModeTun   EgressMode = "tun"
+)
+
+// Valid reports whether m is a supported egress mode.
+func (m EgressMode) Valid() bool {
+	return m == EgressModeProxy || m == EgressModeTun
+}
+
 // WarpRotateMode selects how WARP obtains a new exit IP.
 type WarpRotateMode string
 
@@ -63,6 +76,7 @@ type Config struct {
 	LogDir   string
 
 	EgressSource       EgressSource
+	EgressMode         EgressMode
 	WarpRotateCommand  string
 	WarpProxyAddr      string
 	WarpRotateMode     WarpRotateMode
@@ -111,6 +125,7 @@ const (
 	defaultLogLevel              = "info"
 	defaultLogDir                = "./logs"
 	defaultEgressSource          = "warp"
+	defaultEgressMode            = "proxy"
 	defaultWarpRotateCommand     = "warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect"
 	defaultWarpProxyPort         = "40001"
 	defaultWarpRotateURL         = "http://warp-rotating-proxy:40001/_rotate"
@@ -157,6 +172,7 @@ func Load() (Config, error) {
 		LogLevel:          LogLevel(envOr("LOG_LEVEL", defaultLogLevel)),
 		LogDir:            envOr("LOG_DIR", defaultLogDir),
 		EgressSource:      EgressSource(envOr("EGRESS_SOURCE", defaultEgressSource)),
+		EgressMode:        EgressMode(envOr("EGRESS_MODE", defaultEgressMode)),
 	}
 
 	port, err := intFromEnv("ROTATOR_PORT", defaultPort)
@@ -173,6 +189,9 @@ func Load() (Config, error) {
 	}
 	if !cfg.EgressSource.Valid() {
 		return Config{}, fmt.Errorf("EGRESS_SOURCE must be warp or manual, got %q", cfg.EgressSource)
+	}
+	if !cfg.EgressMode.Valid() {
+		return Config{}, fmt.Errorf("EGRESS_MODE must be proxy or tun, got %q", cfg.EgressMode)
 	}
 
 	cfg.RotationMaxAttempts, err = positiveIntFromEnv("ROTATION_MAX_ATTEMPTS", defaultRotationMaxAttempts)

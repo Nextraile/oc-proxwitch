@@ -10,9 +10,12 @@ import (
 // Lease is an active egress route: the IP it reports and the dialer that sends
 // traffic through that route. Close releases any resources held by the lease.
 type Lease struct {
-	IP          string
-	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
-	Close       func() error
+	IP            string
+	DialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
+	Close         func() error
+	Source        string
+	TraceChecked  bool
+	TraceVerified bool
 }
 
 // Provider acquires a candidate egress lease.
