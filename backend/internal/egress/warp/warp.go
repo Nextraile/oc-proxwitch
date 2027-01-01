@@ -110,6 +110,7 @@ func (p *Provider) Acquire(ctx context.Context) (egress.Lease, error) {
 		IP:          after,
 		DialContext: dialContextFor(proxyDialer),
 		Close:       closeFn,
+		Source:      "warp",
 	}, nil
 }
 
@@ -223,6 +224,7 @@ func (p *WARPControlProvider) Acquire(ctx context.Context) (egress.Lease, error)
 		IP:          afterIP,
 		DialContext: dialer.DialContext,
 		Close:       idempotentClose(dialer.Close),
+		Source:      "warp",
 	}, nil
 }
 
@@ -376,6 +378,7 @@ func (p *StaticProxyProvider) Acquire(ctx context.Context) (egress.Lease, error)
 		IP:          ip,
 		DialContext: dialer.DialContext,
 		Close:       closeFn,
+		Source:      "warp",
 	}, nil
 }
 

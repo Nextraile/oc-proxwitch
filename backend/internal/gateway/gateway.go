@@ -34,6 +34,9 @@ type Engine interface {
 type Options struct {
 	Upstream UpstreamOptions
 
+	EgressMode   string
+	EgressSource string
+
 	MaxRetries          int
 	ProbeThresholdBytes int64
 	ProbeMaxTokens      int
@@ -63,6 +66,9 @@ type Gateway struct {
 func New(engine Engine, opts Options) (*Gateway, error) {
 	if engine == nil {
 		return nil, errors.New("gateway: rotation engine is required")
+	}
+	if opts.EgressMode == "" {
+		opts.EgressMode = "proxy"
 	}
 	if opts.MaxRetries <= 0 {
 		opts.MaxRetries = defaultMaxRetries
