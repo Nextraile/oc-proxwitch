@@ -79,6 +79,7 @@ func (p *Provider) Acquire(ctx context.Context) (egress.Lease, error) {
 	lease := egress.Lease{
 		DialContext: dialer.DialContext,
 		Close:       closeFn,
+		Source:      "manual",
 	}
 	if ok && cachedIP != "" {
 		lease.IP = cachedIP

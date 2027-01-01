@@ -170,6 +170,8 @@ func run() error {
 			ClientVersion: cfg.OpenCodeClientVersion,
 			DefaultModel:  cfg.OpenCodeDefaultModel,
 		},
+		EgressMode:          string(cfg.EgressMode),
+		EgressSource:        string(cfg.EgressSource),
 		MaxRetries:          cfg.GatewayMaxRetries,
 		ProbeThresholdBytes: cfg.GatewayProbeThresholdBytes,
 		ProbeMaxTokens:      cfg.GatewayProbeMaxTokens,

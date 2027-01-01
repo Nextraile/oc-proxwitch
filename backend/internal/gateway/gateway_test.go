@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,6 +73,7 @@ func TestGatewayForwardsWithContractHeadersAndProbe_R20(t *testing.T) {
 		},
 		ProbeThresholdBytes: 10,
 		MaxRetryBodyBytes:   1024,
+		EgressMode:          "tun",
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -127,6 +130,7 @@ func TestGatewayRetries429AndBurns_R19(t *testing.T) {
 		MaxRetries:          2,
 		ProbeThresholdBytes: 1024,
 		MaxRetryBodyBytes:   1024,
+		EgressMode:          "tun",
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -150,5 +154,95 @@ func TestGatewayRetries429AndBurns_R19(t *testing.T) {
 	}
 	if engine.burnedIP[0] != "203.0.113.1" {
 		t.Fatalf("burned ip = %q", engine.burnedIP[0])
+	}
+}
+
+func TestFailClosedOutbound_A6(t *testing.T) {
+	upstream, upstreamRec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	engine := newScriptedEngine(rotation.Lease{IP: "203.0.113.1", Source: "warp"})
+	var logs bytes.Buffer
+	gw, err := New(engine, Options{
+		Upstream:            UpstreamOptions{BaseURL: upstream.URL + "/v1"},
+		EgressMode:          "proxy",
+		EgressSource:        "manual",
+		MaxRetries:          3,
+		ProbeThresholdBytes: 10,
+		MaxRetryBodyBytes:   1 << 20,
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{
+			Level: slog.LevelError,
+		})),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	body := `{"model":"big-pickle","messages":[{"role":"user","content":"hello"}],"stream":false}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret-token-marker")
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502: %s", rec.Code, rec.Body.String())
+	}
+	if got, want := rec.Body.String(), `{"error":"no outbound proxy configured; refusing direct egress"}`; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	if got := len(upstreamRec.requests()); got != 0 {
+		t.Fatalf("upstream requests = %d, want 0 (no direct egress, no probe)", got)
+	}
+	if burns := engine.burnsSnapshot(); len(burns) != 0 {
+		t.Fatalf("burns = %+v, want none", burns)
+	}
+	if waits := engine.waitCount(); waits != 1 {
+		t.Fatalf("WaitForLease calls = %d, want 1 (no retry)", waits)
+	}
+	text := logs.String()
+	for _, want := range []string{"level=ERROR", "endpoint=/v1/chat/completions", "lease_source=warp"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("logs = %q, want substring %q", text, want)
+		}
+	}
+	for _, sensitive := range []string{"secret-token-marker", "Authorization"} {
+		if strings.Contains(text, sensitive) {
+			t.Fatalf("logs contain sensitive field %q: %q", sensitive, text)
+		}
+	}
+}
+
+func TestFailClosedOutboundTun_A6(t *testing.T) {
+	upstream, upstreamRec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	engine := newScriptedEngine(rotation.Lease{IP: "203.0.113.1"})
+	gw, err := New(engine, Options{
+		Upstream:            UpstreamOptions{BaseURL: upstream.URL + "/v1"},
+		EgressMode:          "tun",
+		ProbeThresholdBytes: 1 << 20,
+		MaxRetryBodyBytes:   1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"big-pickle","messages":[{"role":"user","content":"hello"}],"stream":false}`))
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true}` {
+		t.Fatalf("response = %d %q, want 200 {\"ok\":true}", rec.Code, rec.Body.String())
+	}
+	if got := len(upstreamRec.requests()); got != 1 {
+		t.Fatalf("upstream requests = %d, want 1", got)
+	}
+	if burns := engine.burnsSnapshot(); len(burns) != 0 {
+		t.Fatalf("burns = %+v, want none", burns)
 	}
 }

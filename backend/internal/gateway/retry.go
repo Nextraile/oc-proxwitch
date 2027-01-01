@@ -124,6 +124,21 @@ func (g *Gateway) handle(
 			writeServiceUnavailable(w)
 			return
 		}
+		if err := g.ValidateLease(lease); err != nil {
+			source := lease.Source
+			if source == "" {
+				source = g.opts.EgressSource
+			}
+			if source == "" {
+				source = "unknown"
+			}
+			g.logger.ErrorContext(ctx, "gateway outbound egress blocked",
+				"endpoint", plan.Path,
+				"lease_source", source,
+			)
+			writeDirectEgressBlocked(w)
+			return
+		}
 
 		if g.shouldProbe(plan, body) {
 			probeBody, ok, err := g.forwarder.upstream.buildProbeBody(plan.Family, model, g.opts.ProbeMaxTokens)

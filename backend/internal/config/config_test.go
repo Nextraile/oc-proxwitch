@@ -12,6 +12,7 @@ var configEnvKeys = []string{
 	"LOG_LEVEL",
 	"LOG_DIR",
 	"EGRESS_SOURCE",
+	"EGRESS_MODE",
 	"WARP_ROTATE_COMMAND",
 	"WARP_PROXY_ADDR",
 	"WARP_ROTATE_MODE",
@@ -78,6 +79,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.EgressSource != EgressSourceWarp {
 		t.Errorf("EgressSource = %q, want %q", cfg.EgressSource, EgressSourceWarp)
+	}
+	if cfg.EgressMode != EgressModeProxy {
+		t.Errorf("EgressMode = %q, want %q", cfg.EgressMode, EgressModeProxy)
 	}
 	if cfg.WarpRotateCommand != "warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect" {
 		t.Errorf("WarpRotateCommand = %q", cfg.WarpRotateCommand)
@@ -190,6 +194,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("LOG_DIR", "./custom-logs")
 	t.Setenv("EGRESS_SOURCE", "manual")
+	t.Setenv("EGRESS_MODE", "tun")
 	t.Setenv("WARP_ROTATE_COMMAND", "custom-rotate")
 	t.Setenv("WARP_PROXY_ADDR", "http://warp-rotating-proxy:40001")
 	t.Setenv("WARP_ROTATE_MODE", "static")
@@ -244,6 +249,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.EgressSource != EgressSourceManual {
 		t.Errorf("EgressSource = %q", cfg.EgressSource)
+	}
+	if cfg.EgressMode != EgressModeTun {
+		t.Errorf("EgressMode = %q, want %q", cfg.EgressMode, EgressModeTun)
 	}
 	if cfg.WarpRotateCommand != "custom-rotate" {
 		t.Errorf("WarpRotateCommand = %q", cfg.WarpRotateCommand)
@@ -506,6 +514,7 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "port too high", key: "ROTATOR_PORT", value: "70000"},
 		{name: "log level", key: "LOG_LEVEL", value: "trace"},
 		{name: "egress source", key: "EGRESS_SOURCE", value: "ssh"},
+		{name: "egress mode", key: "EGRESS_MODE", value: "direct"},
 		{name: "warp rotate mode", key: "WARP_ROTATE_MODE", value: "legacy"},
 		{name: "warp proxy port not integer", key: "WARP_PROXY_PORT", value: "abc"},
 		{name: "warp proxy port zero", key: "WARP_PROXY_PORT", value: "0"},

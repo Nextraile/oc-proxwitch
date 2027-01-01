@@ -254,3 +254,21 @@ func writeServiceUnavailable(w http.ResponseWriter) {
 func writeBadGateway(w http.ResponseWriter) {
 	writePlain(w, http.StatusBadGateway, "bad gateway")
 }
+
+// ErrDirectEgressBlocked is returned when outbound proxying is required but the
+// active lease has no dialer.
+var ErrDirectEgressBlocked = errors.New("no outbound proxy configured; refusing direct egress")
+
+// ValidateLease refuses direct outbound egress outside explicit TUN mode.
+func (g *Gateway) ValidateLease(lease rotation.Lease) error {
+	if lease.DialContext == nil && g.opts.EgressMode != "tun" {
+		return ErrDirectEgressBlocked
+	}
+	return nil
+}
+
+func writeDirectEgressBlocked(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = io.WriteString(w, `{"error":"no outbound proxy configured; refusing direct egress"}`)
+}
