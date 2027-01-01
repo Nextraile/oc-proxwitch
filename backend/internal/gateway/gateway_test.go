@@ -39,6 +39,9 @@ func (f *fakeEngine) BurnAndRotateAsync(_ context.Context, ip string, reason dom
 	return nil
 }
 
+func (f *fakeEngine) StreamStarted()  {}
+func (f *fakeEngine) StreamFinished() {}
+
 func TestGatewayForwardsWithContractHeadersAndProbe_R20(t *testing.T) {
 	var mu sync.Mutex
 	var requests []map[string]any

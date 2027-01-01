@@ -130,7 +130,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{Events: eventBus, Burner: registry})
+	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{
+		Events:          eventBus,
+		Burner:          registry,
+		RotationWaitMax: cfg.RotationWaitMax,
+	})
 	if err != nil {
 		return err
 	}

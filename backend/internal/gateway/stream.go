@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
@@ -25,6 +26,11 @@ func (g *Gateway) streamResponse(
 	if _, err := reader.Peek(1); err != nil {
 		return false, err
 	}
+
+	g.engine.StreamStarted()
+	var finishOnce sync.Once
+	finishStream := func() { finishOnce.Do(g.engine.StreamFinished) }
+	defer finishStream()
 
 	copySuccessHeaders(w.Header(), resp.Header)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -50,6 +56,7 @@ func (g *Gateway) streamResponse(
 			if errors.Is(readErr, io.EOF) {
 				return true, nil
 			}
+			finishStream()
 			reason := classifyGatewayError(readErr)
 			g.logAttemptError(ctx, lease, plan, reason, readErr)
 			g.burnAndRotate(ctx, lease.IP, reason)

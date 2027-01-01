@@ -26,6 +26,8 @@ const (
 type Engine interface {
 	WaitForLease(ctx context.Context, timeout time.Duration) (rotation.Lease, error)
 	BurnAndRotateAsync(ctx context.Context, ip string, reason domain.BurnReason) error
+	StreamStarted()
+	StreamFinished()
 }
 
 // Options configures the gateway data plane.

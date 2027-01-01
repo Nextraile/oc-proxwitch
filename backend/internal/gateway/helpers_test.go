@@ -31,12 +31,16 @@ type burnRecord struct {
 }
 
 type scriptedEngine struct {
-	mu      sync.Mutex
-	leases  []rotation.Lease
-	pos     int
-	waits   int
-	burns   []burnRecord
-	waitErr error
+	mu             sync.Mutex
+	leases         []rotation.Lease
+	pos            int
+	waits          int
+	burns          []burnRecord
+	waitErr        error
+	streamLog      []string
+	streamOpen     int
+	streamStarts   int
+	streamFinishes int
 }
 
 func newScriptedEngine(leases ...rotation.Lease) *scriptedEngine {
@@ -64,10 +68,35 @@ func (e *scriptedEngine) BurnAndRotateAsync(_ context.Context, ip string, reason
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.burns = append(e.burns, burnRecord{ip: ip, reason: reason})
+	e.streamLog = append(e.streamLog, "burn")
 	if e.pos < len(e.leases)-1 {
 		e.pos++
 	}
 	return nil
+}
+
+func (e *scriptedEngine) StreamStarted() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.streamOpen++
+	e.streamStarts++
+	e.streamLog = append(e.streamLog, "start")
+}
+
+func (e *scriptedEngine) StreamFinished() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.streamOpen--
+	e.streamFinishes++
+	e.streamLog = append(e.streamLog, "finish")
+}
+
+func (e *scriptedEngine) streamSnapshot() (starts, finishes, open int, log []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	log = make([]string, len(e.streamLog))
+	copy(log, e.streamLog)
+	return e.streamStarts, e.streamFinishes, e.streamOpen, log
 }
 
 func (e *scriptedEngine) burnsSnapshot() []burnRecord {

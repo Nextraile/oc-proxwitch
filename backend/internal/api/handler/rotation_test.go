@@ -210,3 +210,34 @@ func TestRotationNotFoundAndInvalidRequestContract(t *testing.T) {
 		t.Fatalf("validation Content-Type = %q, want %q", got, jsonapi.MediaType)
 	}
 }
+
+func TestCreateRotationStreamWaitConflict_R3(t *testing.T) {
+	env := newTestEnv(t, testEnvOptions{rotationWaitMax: 20 * time.Millisecond})
+	env.engine.StreamStarted()
+	defer env.engine.StreamFinished()
+
+	rec, req := env.do(t, http.MethodPost, "/api/v1/rotations",
+		`{"data":{"type":"rotations","attributes":{"trigger":"manual","burn-current":false,"note":"stream wait"}}}`)
+	assertResponseContract(t, req, rec)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("create status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	var conflict struct {
+		Errors []struct {
+			Status string `json:"status"`
+			Code   string `json:"code"`
+			Title  string `json:"title"`
+			Detail string `json:"detail"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
+		t.Fatalf("decode conflict: %v", err)
+	}
+	if len(conflict.Errors) != 1 || conflict.Errors[0].Status != "409" ||
+		conflict.Errors[0].Code != "rotation_conflict" {
+		t.Fatalf("conflict errors = %+v", conflict.Errors)
+	}
+	if conflict.Errors[0].Detail == "" {
+		t.Fatalf("conflict detail = %q, want non-empty", conflict.Errors[0].Detail)
+	}
+}
