@@ -1,8 +1,14 @@
+WARP_WRAPPER_REPO = https://github.com/naobyprawira/warp-rotating-proxy.git
+WARP_WRAPPER_TAG = v0.2.5
+WARP_WRAPPER_SHA = fe4bc26e32d0aa297b270015d0ffffd94669cf07
+WARP_WRAPPER_SRC = .cache/warp-rotating-proxy-$(WARP_WRAPPER_TAG)
+WARP_WRAPPER_IMAGE = opencode-proxwitch/warp-rotating-proxy:$(WARP_WRAPPER_TAG)
+
 .PHONY: check-docs
 check-docs:
 	./scripts/check-docs.sh
 
-.PHONY: install dev-backend dev-frontend test lint lint-spec build generate check-warp
+.PHONY: install dev-backend dev-frontend test lint lint-spec build generate check-warp warp-build warp-status warp-rotate
 install:
 	cd backend && go mod download
 	cd frontend && npm install
@@ -48,3 +54,27 @@ else
 check-warp:
 	@if command -v warp-cli >/dev/null 2>&1; then echo "warp-cli: found"; else echo "warp-cli: not found (optional; needed only for host WARP CLI mode)"; fi
 endif
+
+warp-build:
+	@if [ ! -d "$(WARP_WRAPPER_SRC)" ]; then \
+		mkdir -p "$(dir $(WARP_WRAPPER_SRC))"; \
+		git clone --depth 1 --branch "$(WARP_WRAPPER_TAG)" "$(WARP_WRAPPER_REPO)" "$(WARP_WRAPPER_SRC)"; \
+	fi
+	@actual=$$(git -C "$(WARP_WRAPPER_SRC)" rev-parse HEAD); \
+	if [ "$$actual" != "$(WARP_WRAPPER_SHA)" ]; then \
+		echo "warp-build: expected $(WARP_WRAPPER_SHA), got $$actual" >&2; \
+		exit 1; \
+	fi
+	docker build -t "$(WARP_WRAPPER_IMAGE)" "$(WARP_WRAPPER_SRC)"
+
+warp-status:
+	@curl -fsS "http://127.0.0.1:$${WARP_PROXY_PORT:-40001}/_status"
+	@echo
+
+warp-rotate:
+	@if [ -n "$${WARP_ROTATE_TOKEN:-}" ]; then \
+		curl -fsS -X POST -H "Authorization: Bearer $${WARP_ROTATE_TOKEN}" "http://127.0.0.1:$${WARP_PROXY_PORT:-40001}/_rotate"; \
+	else \
+		curl -fsS -X POST "http://127.0.0.1:$${WARP_PROXY_PORT:-40001}/_rotate"; \
+	fi
+	@echo

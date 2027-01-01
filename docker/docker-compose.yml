@@ -13,7 +13,12 @@ services:
     environment:
       LOG_DIR: /app/logs
       MANUAL_PROXY_FILE: /app/manual-data/proxies.txt
-      WARP_PROXY_ADDR: "${WARP_PROXY_ADDR:-socks5://warp:1080}"
+      WARP_PROXY_ADDR: http://warp-rotating-proxy:40001
+      WARP_ROTATE_URL: http://warp-rotating-proxy:40001/_rotate
+      WARP_PROXY_PORT: "${WARP_PROXY_PORT:-40001}"
+      WARP_ROTATE_MODE: "${WARP_ROTATE_MODE:-control-api}"
+      WARP_ROTATE_COOLDOWN: "${WARP_ROTATE_COOLDOWN:-15}"
+      WARP_ROTATE_TOKEN: "${WARP_ROTATE_TOKEN:-}"
     volumes:
       - ../logs:/app/logs
       - ../data:/app/manual-data:ro
@@ -64,32 +69,39 @@ services:
       retries: 10
       start_period: 5s
 
-  warp:
-    image: zhengxiongzhao/warp-svc:latest-micro
+  warp-rotating-proxy:
+    image: opencode-proxwitch/warp-rotating-proxy:v0.2.5
     profiles: ["warp"]
-    restart: always
+    pull_policy: never
+    restart: unless-stopped
     environment:
-      BIND_PORT: "1080"
-      LOG_LEVEL: error
-      WARP_AUTO_RESTART: "1"
-      WARP_MONITOR_INTERVAL: "30"
+      WARP_PROXY_HOST: "0.0.0.0"
+      WARP_PROXY_PORT: "40001"
+      WARP_SOCKS_HOST: "127.0.0.1"
+      WARP_SOCKS_PORT: "40000"
+      WARP_PROTOCOL: MASQUE
+      WARP_ROTATE_COOLDOWN: "${WARP_ROTATE_COOLDOWN:-15}"
+      WARP_ROTATE_TOKEN: "${WARP_ROTATE_TOKEN:-}"
     ports:
-      - "127.0.0.1:${WARP_SOCKS_PORT:-1080}:1080"
-    expose:
-      - "1080"
-    sysctls:
-      net.ipv4.ip_forward: "1"
-      net.ipv4.conf.all.src_valid_mark: "1"
-    device_cgroup_rules:
-      - "c 10:200 rwm"
-    devices:
-      - /dev/net/tun
+      - "127.0.0.1:${WARP_PROXY_PORT:-40001}:40001"
     cap_add:
       - NET_ADMIN
-      - MKNOD
-      - AUDIT_WRITE
+    devices:
+      - "/dev/net/tun:/dev/net/tun"
     volumes:
       - warp-data:/var/lib/cloudflare-warp
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:40001/health', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
 
 volumes:
   rotator-data:
