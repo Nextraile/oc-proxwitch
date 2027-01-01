@@ -219,6 +219,83 @@ func TestSearcherMinIntervalAcrossSearches_R12(t *testing.T) {
 	}
 }
 
+func TestSearcherRetriesRetryableEgressError_R13(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	source := egressFunc(func(context.Context) (string, error) {
+		calls++
+		if calls <= 2 {
+			return "", &egress.RetryableError{
+				Err:   fmt.Errorf("%w: rotate cooldown", egress.ErrCooldown),
+				After: 15 * time.Second,
+			}
+		}
+		return "203.0.113.10", nil
+	})
+	pool := poolFunc(func(candidate, activeIP domain.IP) bool {
+		return candidate != activeIP
+	})
+	searcher, err := NewSearcher(SearchOptions{
+		Egress:      source,
+		Pool:        pool,
+		MaxAttempts: 3,
+		MinInterval: 3 * time.Second,
+		Now:         clock.Now,
+		Sleep:       clock.Sleep,
+	})
+	if err != nil {
+		t.Fatalf("NewSearcher() error = %v", err)
+	}
+
+	candidate, attempts, err := searcher.Search(context.Background(), "203.0.113.1")
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if candidate.IP != "203.0.113.10" {
+		t.Fatalf("Search() candidate = %q, want 203.0.113.10", candidate.IP)
+	}
+	if attempts != 3 || calls != 3 {
+		t.Fatalf("attempts = %d, calls = %d, want 3 and 3", attempts, calls)
+	}
+	sleeps := clock.Sleeps()
+	if len(sleeps) != 2 || sleeps[0] != 15*time.Second || sleeps[1] != 15*time.Second {
+		t.Fatalf("sleeps = %v, want [15s 15s]", sleeps)
+	}
+}
+
+func TestSearcherRetryableErrorBound_R13(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	source := egressFunc(func(context.Context) (string, error) {
+		calls++
+		return "", &egress.RetryableError{
+			Err:   fmt.Errorf("%w: rotate cooldown", egress.ErrCooldown),
+			After: 15 * time.Second,
+		}
+	})
+	searcher, err := NewSearcher(SearchOptions{
+		Egress:      source,
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return true }),
+		MaxAttempts: 2,
+		Now:         clock.Now,
+		Sleep:       clock.Sleep,
+	})
+	if err != nil {
+		t.Fatalf("NewSearcher() error = %v", err)
+	}
+
+	_, attempts, err := searcher.Search(context.Background(), "")
+	if !errors.Is(err, domain.ErrNoValidCandidate) {
+		t.Fatalf("Search() error = %v, want ErrNoValidCandidate", err)
+	}
+	if !errors.Is(err, egress.ErrCooldown) {
+		t.Fatalf("Search() error = %v, want wrapped ErrCooldown", err)
+	}
+	if attempts != 2 || calls != 2 {
+		t.Fatalf("attempts = %d, calls = %d, want 2 and 2", attempts, calls)
+	}
+}
+
 func TestSearcherEgressFailure(t *testing.T) {
 	sourceErr := errors.New("warp rotate failed")
 	calls := 0
