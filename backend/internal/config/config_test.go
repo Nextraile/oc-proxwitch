@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +14,11 @@ var configEnvKeys = []string{
 	"EGRESS_SOURCE",
 	"WARP_ROTATE_COMMAND",
 	"WARP_PROXY_ADDR",
+	"WARP_ROTATE_MODE",
+	"WARP_PROXY_PORT",
+	"WARP_ROTATE_URL",
+	"WARP_ROTATE_TOKEN",
+	"WARP_ROTATE_COOLDOWN",
 	"MANUAL_PROXY_FILE",
 	"ROTATION_MAX_ATTEMPTS",
 	"ROTATION_MIN_INTERVAL_MS",
@@ -77,6 +83,21 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.WarpProxyAddr != "" {
 		t.Errorf("WarpProxyAddr = %q, want empty", cfg.WarpProxyAddr)
+	}
+	if cfg.WarpRotateMode != WarpRotateModeControlAPI {
+		t.Errorf("WarpRotateMode = %q, want %q", cfg.WarpRotateMode, WarpRotateModeControlAPI)
+	}
+	if cfg.WarpProxyPort != 40001 {
+		t.Errorf("WarpProxyPort = %d, want 40001", cfg.WarpProxyPort)
+	}
+	if cfg.WarpRotateURL != "http://warp-rotating-proxy:40001/_rotate" {
+		t.Errorf("WarpRotateURL = %q, want http://warp-rotating-proxy:40001/_rotate", cfg.WarpRotateURL)
+	}
+	if cfg.WarpRotateToken != "" {
+		t.Errorf("WarpRotateToken = %q, want empty", cfg.WarpRotateToken)
+	}
+	if cfg.WarpRotateCooldown != 15*time.Second {
+		t.Errorf("WarpRotateCooldown = %v, want 15s", cfg.WarpRotateCooldown)
 	}
 	if cfg.ManualProxyFile != "./data/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q, want %q", cfg.ManualProxyFile, "./data/proxies.txt")
@@ -166,7 +187,12 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("LOG_DIR", "./custom-logs")
 	t.Setenv("EGRESS_SOURCE", "manual")
 	t.Setenv("WARP_ROTATE_COMMAND", "custom-rotate")
-	t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
+	t.Setenv("WARP_PROXY_ADDR", "http://warp-rotating-proxy:40001")
+	t.Setenv("WARP_ROTATE_MODE", "static")
+	t.Setenv("WARP_PROXY_PORT", "40002")
+	t.Setenv("WARP_ROTATE_URL", "http://127.0.0.1:40002/_rotate")
+	t.Setenv("WARP_ROTATE_TOKEN", "secret-token")
+	t.Setenv("WARP_ROTATE_COOLDOWN", "20")
 	t.Setenv("MANUAL_PROXY_FILE", "/tmp/proxies.txt")
 	t.Setenv("ROTATION_MAX_ATTEMPTS", "7")
 	t.Setenv("ROTATION_MIN_INTERVAL_MS", "250")
@@ -217,8 +243,23 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.WarpRotateCommand != "custom-rotate" {
 		t.Errorf("WarpRotateCommand = %q", cfg.WarpRotateCommand)
 	}
-	if cfg.WarpProxyAddr != "socks5://warp:1080" {
+	if cfg.WarpProxyAddr != "http://warp-rotating-proxy:40001" {
 		t.Errorf("WarpProxyAddr = %q", cfg.WarpProxyAddr)
+	}
+	if cfg.WarpRotateMode != WarpRotateModeStatic {
+		t.Errorf("WarpRotateMode = %q, want %q", cfg.WarpRotateMode, WarpRotateModeStatic)
+	}
+	if cfg.WarpProxyPort != 40002 {
+		t.Errorf("WarpProxyPort = %d, want 40002", cfg.WarpProxyPort)
+	}
+	if cfg.WarpRotateURL != "http://127.0.0.1:40002/_rotate" {
+		t.Errorf("WarpRotateURL = %q", cfg.WarpRotateURL)
+	}
+	if cfg.WarpRotateToken != "secret-token" {
+		t.Errorf("WarpRotateToken = %q", cfg.WarpRotateToken)
+	}
+	if cfg.WarpRotateCooldown != 20*time.Second {
+		t.Errorf("WarpRotateCooldown = %v, want 20s", cfg.WarpRotateCooldown)
 	}
 	if cfg.ManualProxyFile != "/tmp/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q", cfg.ManualProxyFile)
@@ -291,34 +332,90 @@ func TestLoadOverrides(t *testing.T) {
 	}
 }
 
-func TestLoadWarpStaticProxyValidation(t *testing.T) {
-	clearConfigEnv(t)
-	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
-	t.Setenv("EGRESS_SOURCE", "warp")
-	t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() static proxy error = %v", err)
-	}
-	if cfg.WarpProxyAddr != "socks5://warp:1080" {
-		t.Fatalf("WarpProxyAddr = %q, want socks5://warp:1080", cfg.WarpProxyAddr)
-	}
-
-	invalid := []string{
-		"ftp://warp:1080",
-		"socks5://",
-		"http://",
-		"://missing",
-	}
-	for _, raw := range invalid {
+func TestLoadWarpModeValidation(t *testing.T) {
+	base := func(t *testing.T) {
+		t.Helper()
 		clearConfigEnv(t)
 		t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
 		t.Setenv("EGRESS_SOURCE", "warp")
-		t.Setenv("WARP_PROXY_ADDR", raw)
-		if _, err := Load(); err == nil {
-			t.Fatalf("Load() WARP_PROXY_ADDR=%q error = nil, want validation error", raw)
-		}
 	}
+
+	t.Run("control_api_empty_proxy_allows_cli", func(t *testing.T) {
+		base(t)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want CLI/TUN fallback allowed", err)
+		}
+		if cfg.WarpProxyAddr != "" {
+			t.Fatalf("WarpProxyAddr = %q, want empty", cfg.WarpProxyAddr)
+		}
+		if cfg.WarpRotateMode != WarpRotateModeControlAPI {
+			t.Fatalf("WarpRotateMode = %q, want control-api", cfg.WarpRotateMode)
+		}
+		if cfg.WarpRotateCommand == "" {
+			t.Fatal("WarpRotateCommand = empty, want CLI/TUN command")
+		}
+	})
+
+	t.Run("control_api_accepts_http_proxy", func(t *testing.T) {
+		base(t)
+		t.Setenv("WARP_PROXY_ADDR", "http://warp-rotating-proxy:40001")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.WarpProxyAddr != "http://warp-rotating-proxy:40001" {
+			t.Fatalf("WarpProxyAddr = %q, want http://warp-rotating-proxy:40001", cfg.WarpProxyAddr)
+		}
+	})
+
+	t.Run("control_api_rejects_legacy_socks5", func(t *testing.T) {
+		base(t)
+		t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() error = nil, want legacy socks5 migration error")
+		}
+		for _, want := range []string{"http://warp-rotating-proxy:40001", "WARP_PROXY_ADDR", "CLI/TUN", "EGRESS_SOURCE=manual"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load() error = %q, want guidance containing %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("static_requires_proxy", func(t *testing.T) {
+		base(t)
+		t.Setenv("WARP_ROTATE_MODE", "static")
+		t.Setenv("WARP_PROXY_ADDR", "")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() error = nil, want static proxy requirement error")
+		}
+	})
+
+	t.Run("static_accepts_existing_proxy_validation", func(t *testing.T) {
+		base(t)
+		t.Setenv("WARP_ROTATE_MODE", "static")
+		t.Setenv("WARP_PROXY_ADDR", "socks5://warp:1080")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.WarpRotateMode != WarpRotateModeStatic {
+			t.Fatalf("WarpRotateMode = %q, want static", cfg.WarpRotateMode)
+		}
+		if cfg.WarpProxyAddr != "socks5://warp:1080" {
+			t.Fatalf("WarpProxyAddr = %q, want socks5://warp:1080", cfg.WarpProxyAddr)
+		}
+	})
+
+	t.Run("static_rejects_invalid_proxy", func(t *testing.T) {
+		base(t)
+		t.Setenv("WARP_ROTATE_MODE", "static")
+		t.Setenv("WARP_PROXY_ADDR", "ftp://warp:1080")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() error = nil, want invalid proxy error")
+		}
+	})
 }
 
 func TestLoadLogDirDefaultAndOverride(t *testing.T) {
@@ -401,6 +498,14 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "port too high", key: "ROTATOR_PORT", value: "70000"},
 		{name: "log level", key: "LOG_LEVEL", value: "trace"},
 		{name: "egress source", key: "EGRESS_SOURCE", value: "ssh"},
+		{name: "warp rotate mode", key: "WARP_ROTATE_MODE", value: "legacy"},
+		{name: "warp proxy port not integer", key: "WARP_PROXY_PORT", value: "abc"},
+		{name: "warp proxy port zero", key: "WARP_PROXY_PORT", value: "0"},
+		{name: "warp proxy port too high", key: "WARP_PROXY_PORT", value: "70000"},
+		{name: "warp rotate url invalid", key: "WARP_ROTATE_URL", value: "ftp://bad"},
+		{name: "warp rotate cooldown zero", key: "WARP_ROTATE_COOLDOWN", value: "0"},
+		{name: "warp rotate cooldown negative", key: "WARP_ROTATE_COOLDOWN", value: "-5"},
+		{name: "warp rotate cooldown not integer", key: "WARP_ROTATE_COOLDOWN", value: "abc"},
 		{name: "max attempts zero", key: "ROTATION_MAX_ATTEMPTS", value: "0"},
 		{name: "max attempts negative", key: "ROTATION_MAX_ATTEMPTS", value: "-1"},
 		{name: "min interval negative", key: "ROTATION_MIN_INTERVAL_MS", value: "-1"},
