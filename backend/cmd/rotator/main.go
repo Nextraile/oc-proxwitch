@@ -230,10 +230,22 @@ func run() error {
 func newEgressProvider(cfg config.Config) (egress.Provider, error) {
 	switch cfg.EgressSource {
 	case config.EgressSourceWarp:
-		if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
+		switch cfg.WarpRotateMode {
+		case config.WarpRotateModeStatic:
 			return warp.NewStaticProxy(cfg.WarpProxyAddr, nil), nil
+		case config.WarpRotateModeControlAPI:
+			if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
+				return warp.NewControlProvider(warp.ControlOptions{
+					ProxyAddr: cfg.WarpProxyAddr,
+					RotateURL: cfg.WarpRotateURL,
+					Token:     cfg.WarpRotateToken,
+					Cooldown:  cfg.WarpRotateCooldown,
+				}), nil
+			}
+			return warp.New(cfg.WarpRotateCommand, lookupPublicIP), nil
+		default:
+			return nil, fmt.Errorf("unsupported warp rotate mode %q", cfg.WarpRotateMode)
 		}
-		return warp.New(cfg.WarpRotateCommand, lookupPublicIP), nil
 	case config.EgressSourceManual:
 		return manual.New(cfg.ManualProxyFile), nil
 	default:

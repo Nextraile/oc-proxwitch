@@ -2,16 +2,29 @@ package warp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"rotator/backend/internal/egress"
+)
+
+const (
+	defaultControlCooldown  = 15 * time.Second
+	controlResponseMaxBytes = 1 << 20
+)
+
+var (
+	errStaticSingleIP = errors.New("static egress has a single IP; configure WARP_ROTATE_URL or use manual proxies")
+	errStatusNotReady = errors.New("warp: control status not ready")
 )
 
 // IPLookup returns the current public egress IP.
@@ -99,11 +112,203 @@ func (p *Provider) Acquire(ctx context.Context) (egress.Lease, error) {
 	}, nil
 }
 
+// ControlOptions configures the WARP rotating-proxy control API provider.
+type ControlOptions struct {
+	ProxyAddr  string
+	RotateURL  string
+	Token      string
+	Cooldown   time.Duration
+	HTTPClient *http.Client
+}
+
+// WARPControlProvider rotates the WARP exit IP through the wrapper control API.
+type WARPControlProvider struct {
+	proxyAddr string
+	rotateURL string
+	statusURL string
+	healthURL string
+	token     string
+	cooldown  time.Duration
+	client    *http.Client
+	initErr   error
+}
+
+type controlStatusResponse struct {
+	WarpConnected bool    `json:"warp_connected"`
+	Rotating      bool    `json:"rotating"`
+	EgressIP      *string `json:"egress_ip"`
+}
+
+type controlRotateResponse struct {
+	OK       bool `json:"ok"`
+	Cooldown bool `json:"cooldown"`
+}
+
+// NewControlProvider creates a WARP control-api provider.
+func NewControlProvider(opts ControlOptions) *WARPControlProvider {
+	p := &WARPControlProvider{
+		proxyAddr: strings.TrimSpace(opts.ProxyAddr),
+		rotateURL: strings.TrimSpace(opts.RotateURL),
+		token:     strings.TrimSpace(opts.Token),
+		cooldown:  opts.Cooldown,
+		client:    opts.HTTPClient,
+	}
+	if p.cooldown <= 0 {
+		p.cooldown = defaultControlCooldown
+	}
+	if p.client == nil {
+		p.client = &http.Client{Timeout: 10 * time.Second}
+	}
+	p.initErr = p.configure()
+	return p
+}
+
+func (p *WARPControlProvider) configure() error {
+	if p.proxyAddr == "" {
+		return fmt.Errorf("warp: control-api proxy address is required (http:// proxy URL)")
+	}
+	proxyURL, err := url.Parse(p.proxyAddr)
+	if err != nil || proxyURL.Host == "" || proxyURL.Hostname() == "" || proxyURL.Scheme != "http" {
+		return fmt.Errorf("warp: control-api proxy address must be an http:// proxy URL, got %q", p.proxyAddr)
+	}
+	rotateURL, err := url.Parse(p.rotateURL)
+	if err != nil || rotateURL.Host == "" || rotateURL.Hostname() == "" || (rotateURL.Scheme != "http" && rotateURL.Scheme != "https") {
+		return fmt.Errorf("warp: control rotate URL must be a valid http(s) URL, got %q", p.rotateURL)
+	}
+	origin := rotateURL.Scheme + "://" + rotateURL.Host
+	p.statusURL = origin + "/_status"
+	p.healthURL = origin + "/health"
+	return nil
+}
+
+// Name returns the provider name.
+func (p *WARPControlProvider) Name() string {
+	return "warp"
+}
+
+// HealthURL returns the wrapper health endpoint derived from the rotate URL.
+func (p *WARPControlProvider) HealthURL() string {
+	return p.healthURL
+}
+
+// Acquire performs one control-api rotation: read status, POST rotate, and
+// verify the exit IP changed before returning a lease.
+func (p *WARPControlProvider) Acquire(ctx context.Context) (egress.Lease, error) {
+	if p.initErr != nil {
+		return egress.Lease{}, p.initErr
+	}
+	if err := ctx.Err(); err != nil {
+		return egress.Lease{}, err
+	}
+	beforeIP, err := p.status(ctx)
+	if err != nil {
+		return egress.Lease{}, err
+	}
+	if err := p.rotate(ctx); err != nil {
+		return egress.Lease{}, err
+	}
+	afterIP, err := p.status(ctx)
+	if err != nil {
+		return egress.Lease{}, err
+	}
+	if afterIP == beforeIP {
+		return egress.Lease{}, &egress.RetryableError{Err: egress.ErrIPUnchanged, After: p.cooldown}
+	}
+	dialer, err := egress.NewProxyDialer(p.proxyAddr)
+	if err != nil {
+		return egress.Lease{}, fmt.Errorf("warp: proxy configuration: %w", err)
+	}
+	return egress.Lease{
+		IP:          afterIP,
+		DialContext: dialer.DialContext,
+		Close:       idempotentClose(dialer.Close),
+	}, nil
+}
+
+func (p *WARPControlProvider) status(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.statusURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("warp: build control status request: %w", err)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("warp: control status request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, controlResponseMaxBytes))
+	if err != nil {
+		return "", fmt.Errorf("warp: read control status response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("warp: control status returned HTTP %d: %s", resp.StatusCode, summarizeControlBody(body))
+	}
+	var status controlStatusResponse
+	if err := json.Unmarshal(body, &status); err != nil {
+		return "", fmt.Errorf("warp: decode control status response: %w", err)
+	}
+	if !status.WarpConnected || status.Rotating || status.EgressIP == nil {
+		return "", &egress.RetryableError{Err: errStatusNotReady, After: time.Second}
+	}
+	ip := strings.TrimSpace(*status.EgressIP)
+	if ip == "" {
+		return "", &egress.RetryableError{Err: errStatusNotReady, After: time.Second}
+	}
+	return ip, nil
+}
+
+func (p *WARPControlProvider) rotate(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.rotateURL, nil)
+	if err != nil {
+		return fmt.Errorf("warp: build control rotate request: %w", err)
+	}
+	if p.token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("warp: control rotate request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, controlResponseMaxBytes))
+	if err != nil {
+		return fmt.Errorf("warp: read control rotate response: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("warp: control rotate unauthorized (HTTP 401): configure WARP_ROTATE_TOKEN to match the wrapper token")
+	}
+	var payload controlRotateResponse
+	decodeErr := json.Unmarshal(body, &payload)
+	if decodeErr == nil && payload.Cooldown {
+		return &egress.RetryableError{Err: egress.ErrCooldown, After: p.cooldown}
+	}
+	if resp.StatusCode == http.StatusOK && decodeErr == nil && payload.OK && !payload.Cooldown {
+		return nil
+	}
+	if decodeErr != nil {
+		return fmt.Errorf("warp: decode control rotate response (HTTP %d): %w: %s", resp.StatusCode, decodeErr, summarizeControlBody(body))
+	}
+	return fmt.Errorf("warp: control rotate failed (HTTP %d, ok=%t): %s", resp.StatusCode, payload.OK, summarizeControlBody(body))
+}
+
+func summarizeControlBody(body []byte) string {
+	text := strings.Join(strings.Fields(strings.TrimSpace(string(body))), " ")
+	if text == "" {
+		return "(empty body)"
+	}
+	if len(text) > 200 {
+		return text[:200] + "...(truncated)"
+	}
+	return text
+}
+
 // StaticProxyProvider routes egress through a pre-existing proxy without
 // running warp-cli or checking IP changes.
 type StaticProxyProvider struct {
 	proxyURL string
 	lookup   ProxyIPLookup
+
+	mu       sync.Mutex
+	acquired bool
 }
 
 // NewStaticProxy creates a static WARP proxy provider. A nil lookup uses the
@@ -124,8 +329,14 @@ func (p *StaticProxyProvider) Name() string {
 }
 
 // Acquire returns a lease routed through the configured proxy using its current
-// exit IP. It does not require WARP_ROTATE_COMMAND or an IP change.
+// exit IP. Static mode succeeds only once; later acquisitions fail fast because
+// this egress source cannot rotate to a new IP.
 func (p *StaticProxyProvider) Acquire(ctx context.Context) (egress.Lease, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.acquired {
+		return egress.Lease{}, errStaticSingleIP
+	}
 	if err := ctx.Err(); err != nil {
 		return egress.Lease{}, err
 	}
@@ -147,6 +358,7 @@ func (p *StaticProxyProvider) Acquire(ctx context.Context) (egress.Lease, error)
 		_ = closeFn()
 		return egress.Lease{}, fmt.Errorf("warp: lookup exit ip through proxy: empty ip")
 	}
+	p.acquired = true
 	return egress.Lease{
 		IP:          ip,
 		DialContext: dialer.DialContext,

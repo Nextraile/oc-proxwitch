@@ -42,6 +42,19 @@ func (e EgressSource) Valid() bool {
 	return e == EgressSourceWarp || e == EgressSourceManual
 }
 
+// WarpRotateMode selects how WARP obtains a new exit IP.
+type WarpRotateMode string
+
+const (
+	WarpRotateModeControlAPI WarpRotateMode = "control-api"
+	WarpRotateModeStatic     WarpRotateMode = "static"
+)
+
+// Valid reports whether m is a supported WARP rotation mode.
+func (m WarpRotateMode) Valid() bool {
+	return m == WarpRotateModeControlAPI || m == WarpRotateModeStatic
+}
+
 // Config holds validated runtime configuration.
 type Config struct {
 	Port     int
@@ -49,10 +62,15 @@ type Config struct {
 	LogLevel LogLevel
 	LogDir   string
 
-	EgressSource      EgressSource
-	WarpRotateCommand string
-	WarpProxyAddr     string
-	ManualProxyFile   string
+	EgressSource       EgressSource
+	WarpRotateCommand  string
+	WarpProxyAddr      string
+	WarpRotateMode     WarpRotateMode
+	WarpProxyPort      int
+	WarpRotateURL      string
+	WarpRotateToken    string
+	WarpRotateCooldown time.Duration
+	ManualProxyFile    string
 
 	RotationMaxAttempts int
 	RotationMinInterval time.Duration
@@ -93,6 +111,9 @@ const (
 	defaultLogDir                = "./logs"
 	defaultEgressSource          = "warp"
 	defaultWarpRotateCommand     = "warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect"
+	defaultWarpProxyPort         = "40001"
+	defaultWarpRotateURL         = "http://warp-rotating-proxy:40001/_rotate"
+	defaultWarpRotateCooldown    = "15"
 	defaultManualProxyFile       = "./data/proxies.txt"
 	defaultRotationMaxAttempts   = "5"
 	defaultRotationMinIntervalMS = "3000"
@@ -127,6 +148,9 @@ func Load() (Config, error) {
 		DBPath:            envOr("ROTATOR_DB_PATH", defaultDBPath),
 		WarpRotateCommand: envOr("WARP_ROTATE_COMMAND", defaultWarpRotateCommand),
 		WarpProxyAddr:     envOr("WARP_PROXY_ADDR", ""),
+		WarpRotateMode:    WarpRotateMode(envOr("WARP_ROTATE_MODE", string(WarpRotateModeControlAPI))),
+		WarpRotateURL:     envOr("WARP_ROTATE_URL", defaultWarpRotateURL),
+		WarpRotateToken:   envOr("WARP_ROTATE_TOKEN", ""),
 		ManualProxyFile:   envOr("MANUAL_PROXY_FILE", defaultManualProxyFile),
 		LogLevel:          LogLevel(envOr("LOG_LEVEL", defaultLogLevel)),
 		LogDir:            envOr("LOG_DIR", defaultLogDir),
@@ -260,13 +284,46 @@ func Load() (Config, error) {
 	}
 	cfg.GatewayUpstreamTimeout = time.Duration(timeoutMS) * time.Millisecond
 
-	if cfg.WarpProxyAddr != "" {
+	if !cfg.WarpRotateMode.Valid() {
+		return Config{}, fmt.Errorf("WARP_ROTATE_MODE must be control-api or static, got %q", cfg.WarpRotateMode)
+	}
+	cfg.WarpProxyPort, err = intFromEnv("WARP_PROXY_PORT", defaultWarpProxyPort)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.WarpProxyPort < 1 || cfg.WarpProxyPort > 65535 {
+		return Config{}, fmt.Errorf("WARP_PROXY_PORT must be between 1 and 65535, got %d", cfg.WarpProxyPort)
+	}
+	if err := validateHTTPURL("WARP_ROTATE_URL", cfg.WarpRotateURL); err != nil {
+		return Config{}, err
+	}
+	cfg.WarpRotateCooldown, err = positiveSecondsFromEnv("WARP_ROTATE_COOLDOWN", defaultWarpRotateCooldown)
+	if err != nil {
+		return Config{}, err
+	}
+
+	if cfg.EgressSource == EgressSourceWarp {
+		switch cfg.WarpRotateMode {
+		case WarpRotateModeControlAPI:
+			if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
+				if err := validateControlProxyURL(cfg.WarpProxyAddr); err != nil {
+					return Config{}, err
+				}
+			} else if strings.TrimSpace(cfg.WarpRotateCommand) == "" {
+				return Config{}, fmt.Errorf("WARP_ROTATE_COMMAND is required when EGRESS_SOURCE is warp and WARP_PROXY_ADDR is empty")
+			}
+		case WarpRotateModeStatic:
+			if strings.TrimSpace(cfg.WarpProxyAddr) == "" {
+				return Config{}, fmt.Errorf("WARP_PROXY_ADDR is required when EGRESS_SOURCE is warp and WARP_ROTATE_MODE is static")
+			}
+			if err := validateProxyURL("WARP_PROXY_ADDR", cfg.WarpProxyAddr); err != nil {
+				return Config{}, err
+			}
+		}
+	} else if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
 		if err := validateProxyURL("WARP_PROXY_ADDR", cfg.WarpProxyAddr); err != nil {
 			return Config{}, err
 		}
-	}
-	if cfg.EgressSource == EgressSourceWarp && cfg.WarpProxyAddr == "" && strings.TrimSpace(cfg.WarpRotateCommand) == "" {
-		return Config{}, fmt.Errorf("WARP_ROTATE_COMMAND is required when EGRESS_SOURCE is warp and WARP_PROXY_ADDR is empty")
 	}
 	if cfg.EgressSource == EgressSourceManual && strings.TrimSpace(cfg.ManualProxyFile) == "" {
 		return Config{}, fmt.Errorf("MANUAL_PROXY_FILE is required when EGRESS_SOURCE is manual")
@@ -349,6 +406,17 @@ func validateProxyURL(key, raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "socks5") {
 		return fmt.Errorf("%s must be a valid http:// or socks5:// proxy URL, got %q", key, raw)
+	}
+	return nil
+}
+
+func validateControlProxyURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err == nil && parsed.Scheme == "socks5" {
+		return fmt.Errorf("WARP_PROXY_ADDR=%q uses legacy socks5 in control-api mode; use http://warp-rotating-proxy:40001, leave WARP_PROXY_ADDR empty for CLI/TUN mode, or use EGRESS_SOURCE=manual", raw)
+	}
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.Scheme != "http" {
+		return fmt.Errorf("WARP_PROXY_ADDR=%q must be an http:// proxy URL in control-api mode; use http://warp-rotating-proxy:40001, leave WARP_PROXY_ADDR empty for CLI/TUN mode, or use EGRESS_SOURCE=manual", raw)
 	}
 	return nil
 }
