@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,9 @@ const DefaultRotationWaitMax = 15 * time.Second
 
 // ErrNoLease is returned when no active egress lease is available.
 var ErrNoLease = errors.New("rotation: no active lease")
+
+// ErrStreamWaitTimeout is returned when rotation waits too long for active streams to finish.
+var ErrStreamWaitTimeout = errors.New("rotation: timed out waiting for active streams")
 
 // Burner records a burned IP synchronously.
 type Burner interface {
@@ -33,24 +37,30 @@ type Store interface {
 
 // EngineOptions configures an Engine.
 type EngineOptions struct {
-	ActiveIP *domain.IP
-	Burner   Burner
-	Now      func() time.Time
-	Events   observability.EventBus
+	ActiveIP        *domain.IP
+	Burner          Burner
+	Now             func() time.Time
+	Events          observability.EventBus
+	RotationWaitMax time.Duration
 }
 
 // Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
 type Engine struct {
-	store  Store
-	search *Searcher
-	now    func() time.Time
-	events observability.EventBus
-	burner Burner
+	store           Store
+	search          *Searcher
+	now             func() time.Time
+	events          observability.EventBus
+	burner          Burner
+	rotationWaitMax time.Duration
 
 	mu           sync.Mutex
 	active       *job
 	currentLease egress.Lease
 	hasLease     bool
+
+	streamMu      sync.Mutex
+	activeStreams atomic.Int32
+	streamIdle    chan struct{}
 }
 
 type job struct {
@@ -71,12 +81,20 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	if now == nil {
 		now = time.Now
 	}
+	waitMax := opts.RotationWaitMax
+	if waitMax <= 0 {
+		waitMax = DefaultRotationWaitMax
+	}
+	streamIdle := make(chan struct{})
+	close(streamIdle)
 	engine := &Engine{
-		store:  store,
-		search: search,
-		now:    now,
-		events: opts.Events,
-		burner: opts.Burner,
+		store:           store,
+		search:          search,
+		now:             now,
+		events:          opts.Events,
+		burner:          opts.Burner,
+		rotationWaitMax: waitMax,
+		streamIdle:      streamIdle,
 	}
 	if opts.ActiveIP != nil {
 		engine.currentLease = egress.Lease{IP: string(*opts.ActiveIP)}
@@ -98,12 +116,30 @@ func (e *Engine) Trigger(ctx context.Context, trigger domain.Trigger) (domain.Ro
 
 // TriggerWithOptions starts an asynchronous rotation job with optional audit metadata.
 func (e *Engine) TriggerWithOptions(ctx context.Context, opts TriggerOptions) (domain.Rotation, error) {
+	return e.triggerWithOptions(ctx, opts, true)
+}
+
+func (e *Engine) triggerWithOptions(ctx context.Context, opts TriggerOptions, waitStreams bool) (domain.Rotation, error) {
 	if !opts.Trigger.Valid() {
 		return domain.Rotation{}, domain.ErrInvalidTrigger
 	}
 	if utf8.RuneCountInString(opts.Note) > 500 {
 		return domain.Rotation{}, domain.ErrNoteTooLong
 	}
+
+	e.mu.Lock()
+	if e.active != nil {
+		current := cloneRotation(e.active.current)
+		e.mu.Unlock()
+		return current, domain.ErrRotationInProgress
+	}
+	e.mu.Unlock()
+	if waitStreams {
+		if err := e.waitForActiveStreams(ctx); err != nil {
+			return domain.Rotation{}, err
+		}
+	}
+
 	id, err := newUUID()
 	if err != nil {
 		return domain.Rotation{}, err
@@ -136,6 +172,51 @@ func (e *Engine) TriggerWithOptions(ctx context.Context, opts TriggerOptions) (d
 	e.publish(observability.NewRotationStartedEvent(rot.ID, rot.Trigger, rot.StartedAt))
 	go e.run(jobCtx, j)
 	return rot, nil
+}
+
+// StreamStarted marks an active SSE stream that rotations must wait for (R3).
+func (e *Engine) StreamStarted() {
+	e.streamMu.Lock()
+	defer e.streamMu.Unlock()
+	if e.activeStreams.Add(1) == 1 {
+		e.streamIdle = make(chan struct{})
+	}
+}
+
+// StreamFinished marks an SSE stream finished (R3). Callers must balance each StreamStarted once.
+func (e *Engine) StreamFinished() {
+	e.streamMu.Lock()
+	defer e.streamMu.Unlock()
+	if e.activeStreams.Add(-1) == 0 {
+		close(e.streamIdle)
+	}
+}
+
+// ActiveStreams returns the number of active SSE streams.
+func (e *Engine) ActiveStreams() int32 {
+	return e.activeStreams.Load()
+}
+
+func (e *Engine) waitForActiveStreams(ctx context.Context) error {
+	timer := time.NewTimer(e.rotationWaitMax)
+	defer timer.Stop()
+	for {
+		e.streamMu.Lock()
+		if e.activeStreams.Load() == 0 {
+			e.streamMu.Unlock()
+			return nil
+		}
+		idle := e.streamIdle
+		e.streamMu.Unlock()
+
+		select {
+		case <-idle:
+		case <-timer.C:
+			return ErrStreamWaitTimeout
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (e *Engine) publish(event observability.Event) {
@@ -205,6 +286,9 @@ func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domai
 	if e.burner == nil {
 		return fmt.Errorf("rotation: burner is required")
 	}
+	if err := e.waitForActiveStreams(ctx); err != nil {
+		return err
+	}
 	if err := e.burner.Burn(ctx, domain.IP(ip), reason); err != nil {
 		return err
 	}
@@ -223,7 +307,7 @@ func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domai
 		_ = closeLease(oldLease)
 	}
 
-	if _, err := e.TriggerWithOptions(ctx, TriggerOptions{Trigger: domain.TriggerReactive}); err != nil {
+	if _, err := e.triggerWithOptions(ctx, TriggerOptions{Trigger: domain.TriggerReactive}, false); err != nil {
 		if errors.Is(err, domain.ErrRotationInProgress) {
 			return nil
 		}

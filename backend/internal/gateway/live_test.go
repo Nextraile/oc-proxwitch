@@ -43,6 +43,9 @@ func (e *liveEngine) BurnAndRotateAsync(context.Context, string, domain.BurnReas
 	return nil
 }
 
+func (e *liveEngine) StreamStarted()  {}
+func (e *liveEngine) StreamFinished() {}
+
 func liveEnvDefault(key, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		return value

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rotator/backend/internal/domain"
+	"rotator/backend/internal/observability"
 )
 
 type memStore struct {
@@ -506,4 +507,118 @@ func TestStartupWaitForLeaseBeforeReady_R17(t *testing.T) {
 			t.Fatalf("rotation status = %q, want succeeded after release", completed.Status)
 		}
 	})
+}
+
+func TestStreamSafety_R3(t *testing.T) {
+	store := newMemStore()
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.10", nil }),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{RotationWaitMax: 500 * time.Millisecond})
+	engine.StreamStarted()
+	if got := engine.ActiveStreams(); got != 1 {
+		t.Fatalf("ActiveStreams() = %d, want 1", got)
+	}
+
+	type triggerResult struct {
+		rot domain.Rotation
+		err error
+	}
+	resultCh := make(chan triggerResult, 1)
+	go func() {
+		rot, err := engine.Trigger(context.Background(), domain.TriggerManual)
+		resultCh <- triggerResult{rot: rot, err: err}
+	}()
+
+	select {
+	case res := <-resultCh:
+		t.Fatalf("Trigger() returned before stream finished: rot=%+v err=%v", res.rot, res.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	store.mu.Lock()
+	inserted := len(store.rotations)
+	store.mu.Unlock()
+	if inserted != 0 {
+		t.Fatalf("rotations inserted while stream active = %d, want 0", inserted)
+	}
+
+	engine.StreamFinished()
+	if got := engine.ActiveStreams(); got != 0 {
+		t.Fatalf("ActiveStreams() = %d, want 0", got)
+	}
+
+	var res triggerResult
+	select {
+	case res = <-resultCh:
+	case <-time.After(time.Second):
+		t.Fatal("Trigger() did not resume after stream finished")
+	}
+	if res.err != nil {
+		t.Fatalf("Trigger() error = %v", res.err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), res.rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("rotation status = %q, want succeeded", completed.Status)
+	}
+}
+
+func TestStreamSafetyTimeout_R3(t *testing.T) {
+	store := newMemStore()
+	bus := observability.NewEventBus()
+	events := bus.Subscribe()
+	defer bus.Unsubscribe(events)
+	burner := &fakeBurner{}
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.10", nil }),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{
+		Burner:          burner,
+		Events:          bus,
+		RotationWaitMax: 20 * time.Millisecond,
+	})
+	engine.StreamStarted()
+	defer engine.StreamFinished()
+
+	if _, err := engine.Trigger(context.Background(), domain.TriggerManual); !errors.Is(err, ErrStreamWaitTimeout) {
+		t.Fatalf("Trigger() error = %v, want ErrStreamWaitTimeout", err)
+	}
+	if got := engine.ActiveStreams(); got != 1 {
+		t.Fatalf("ActiveStreams() after timeout = %d, want 1", got)
+	}
+	store.mu.Lock()
+	inserted := len(store.rotations)
+	store.mu.Unlock()
+	if inserted != 0 {
+		t.Fatalf("rotations inserted on timeout = %d, want 0", inserted)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("event emitted on timeout = %q, want none", event.Name)
+	default:
+	}
+
+	if err := engine.BurnAndRotateAsync(context.Background(), "203.0.113.1", domain.BurnReasonQuotaExceeded); !errors.Is(err, ErrStreamWaitTimeout) {
+		t.Fatalf("BurnAndRotateAsync() error = %v, want ErrStreamWaitTimeout", err)
+	}
+	if calls := burner.snapshot(); len(calls) != 0 {
+		t.Fatalf("burn calls on timeout = %+v, want none", calls)
+	}
+	store.mu.Lock()
+	inserted = len(store.rotations)
+	store.mu.Unlock()
+	if inserted != 0 {
+		t.Fatalf("rotations inserted on burn timeout = %d, want 0", inserted)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("event emitted on burn timeout = %q, want none", event.Name)
+	default:
+	}
 }
