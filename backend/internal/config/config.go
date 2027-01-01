@@ -75,6 +75,7 @@ type Config struct {
 	RotationMaxAttempts int
 	RotationMinInterval time.Duration
 	RotationWaitMax     time.Duration
+	FailureCooldown     time.Duration
 
 	TimeoutRetryMax    int
 	TimeoutBackoffBase time.Duration
@@ -118,6 +119,7 @@ const (
 	defaultRotationMaxAttempts   = "5"
 	defaultRotationMinIntervalMS = "3000"
 	defaultRotationWaitMaxMS     = "15000"
+	defaultFailureCooldownSecs   = "300"
 	defaultTimeoutRetryMax       = "3"
 	defaultTimeoutBackoffBaseMS  = "1000"
 	defaultTimeoutBackoffMaxMS   = "8000"
@@ -187,6 +189,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.RotationWaitMax = time.Duration(waitMaxMS) * time.Millisecond
+	cfg.FailureCooldown, err = positiveSecondsFromEnv("ROTATE_ON_FAILURE_COOLDOWN", defaultFailureCooldownSecs)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg.TimeoutRetryMax, err = positiveIntFromEnv("TIMEOUT_RETRY_MAX", defaultTimeoutRetryMax)
 	if err != nil {

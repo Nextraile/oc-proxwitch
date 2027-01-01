@@ -23,6 +23,7 @@ var configEnvKeys = []string{
 	"ROTATION_MAX_ATTEMPTS",
 	"ROTATION_MIN_INTERVAL_MS",
 	"ROTATION_WAIT_MAX_MS",
+	"ROTATE_ON_FAILURE_COOLDOWN",
 	"TIMEOUT_RETRY_MAX",
 	"TIMEOUT_BACKOFF_BASE_MS",
 	"TIMEOUT_BACKOFF_MAX_MS",
@@ -111,6 +112,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.RotationWaitMax != 15*time.Second {
 		t.Errorf("RotationWaitMax = %v, want 15s", cfg.RotationWaitMax)
 	}
+	if cfg.FailureCooldown != 300*time.Second {
+		t.Errorf("FailureCooldown = %v, want 300s", cfg.FailureCooldown)
+	}
 	if cfg.TimeoutRetryMax != 3 {
 		t.Errorf("TimeoutRetryMax = %d, want 3", cfg.TimeoutRetryMax)
 	}
@@ -197,6 +201,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("ROTATION_MAX_ATTEMPTS", "7")
 	t.Setenv("ROTATION_MIN_INTERVAL_MS", "250")
 	t.Setenv("ROTATION_WAIT_MAX_MS", "2500")
+	t.Setenv("ROTATE_ON_FAILURE_COOLDOWN", "45")
 	t.Setenv("TIMEOUT_RETRY_MAX", "4")
 	t.Setenv("TIMEOUT_BACKOFF_BASE_MS", "200")
 	t.Setenv("TIMEOUT_BACKOFF_MAX_MS", "1600")
@@ -272,6 +277,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.RotationWaitMax != 2500*time.Millisecond {
 		t.Errorf("RotationWaitMax = %v", cfg.RotationWaitMax)
+	}
+	if cfg.FailureCooldown != 45*time.Second {
+		t.Errorf("FailureCooldown = %v, want 45s", cfg.FailureCooldown)
 	}
 	if cfg.TimeoutRetryMax != 4 {
 		t.Errorf("TimeoutRetryMax = %d", cfg.TimeoutRetryMax)
@@ -510,6 +518,9 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "max attempts negative", key: "ROTATION_MAX_ATTEMPTS", value: "-1"},
 		{name: "min interval negative", key: "ROTATION_MIN_INTERVAL_MS", value: "-1"},
 		{name: "wait max negative", key: "ROTATION_WAIT_MAX_MS", value: "-1"},
+		{name: "failure cooldown zero", key: "ROTATE_ON_FAILURE_COOLDOWN", value: "0"},
+		{name: "failure cooldown negative", key: "ROTATE_ON_FAILURE_COOLDOWN", value: "-1"},
+		{name: "failure cooldown not integer", key: "ROTATE_ON_FAILURE_COOLDOWN", value: "abc"},
 		{name: "retry max zero", key: "TIMEOUT_RETRY_MAX", value: "0"},
 		{name: "backoff base zero", key: "TIMEOUT_BACKOFF_BASE_MS", value: "0"},
 		{name: "backoff max negative", key: "TIMEOUT_BACKOFF_MAX_MS", value: "-1"},

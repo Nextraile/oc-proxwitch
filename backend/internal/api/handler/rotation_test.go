@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -239,5 +240,50 @@ func TestCreateRotationStreamWaitConflict_R3(t *testing.T) {
 	}
 	if conflict.Errors[0].Detail == "" {
 		t.Fatalf("conflict detail = %q, want non-empty", conflict.Errors[0].Detail)
+	}
+}
+
+func TestCreateRotationFailureCooldown_R22(t *testing.T) {
+	env := newTestEnv(t, testEnvOptions{
+		egress: egressFunc(func(context.Context) (string, error) {
+			return "", errors.New("egress source failed")
+		}),
+	})
+	body := `{"data":{"type":"rotations","attributes":{"trigger":"manual","burn-current":false,"note":"cooldown test"}}}`
+	rec, req := env.do(t, http.MethodPost, "/api/v1/rotations", body)
+	assertResponseContract(t, req, rec)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("first create status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+	var created rotationDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created rotation: %v", err)
+	}
+	completed, err := env.engine.WaitForCompletion(context.Background(), created.Data.ID, 2*time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed {
+		t.Fatalf("first rotation status = %q, want failed", completed.Status)
+	}
+
+	rec, req = env.do(t, http.MethodPost, "/api/v1/rotations", body)
+	assertResponseContract(t, req, rec)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cooldown create status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	var conflict struct {
+		Errors []struct {
+			Status string `json:"status"`
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
+		t.Fatalf("decode conflict: %v", err)
+	}
+	if len(conflict.Errors) != 1 || conflict.Errors[0].Status != "409" ||
+		conflict.Errors[0].Code != "rotation_conflict" || conflict.Errors[0].Detail == "" {
+		t.Fatalf("cooldown conflict errors = %+v", conflict.Errors)
 	}
 }
