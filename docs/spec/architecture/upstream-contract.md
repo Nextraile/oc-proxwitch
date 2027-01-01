@@ -149,21 +149,25 @@ The Go implementation uses `bogdanfinn/tls-client` with custom profiles built fr
 
 ## Live verification
 
-`backend/internal/gateway/live_test.go` has build tag `live` and is excluded from normal tests. It accepts only `OPENCODE_LIVE_PROXY=socks5://host:port` and skips when unset or unreachable; it uses `golang.org/x/net/proxy.SOCKS5` through the gateway lease dialer without importing `egress`, and does not re-run TLS fingerprint checks. It sends one request each through the gateway to `/v1/chat/completions` (explicit body with `"model":"big-pickle"`), `/v1/messages`, and `/v1/models`, records the actual statuses, and checks the OpenAI model-list shape `{"data":[{"id": ...}]}` without transforming any response.
+`backend/internal/gateway/live_test.go` has build tag `live` and is excluded from normal tests. It accepts `OPENCODE_LIVE_PROXY=http://host:port` (wrapper HTTP CONNECT) or `OPENCODE_LIVE_PROXY=socks5://host:port` and skips when unset or unreachable; other schemes or URL shapes fail with a clear message. SOCKS5 uses `golang.org/x/net/proxy.SOCKS5`; HTTP uses a stdlib `CONNECT` dialer in the test file, so there is no `egress` import, and TLS fingerprints are not re-run. It sends one request each through the gateway to `/v1/chat/completions` (explicit body with `"model":"big-pickle"`), `/v1/messages`, and `/v1/models`, records the actual statuses, and checks the OpenAI model-list shape `{"data":[{"id": ...}]}` without transforming any response.
 
 Procedure (see [Task 27 — Live upstream verification](../tasks/task-27-live-verification.md)):
 
 ```bash
+# Wrapper HTTP proxy (host loopback port)
+cd backend && OPENCODE_LIVE_PROXY=http://127.0.0.1:${WARP_PROXY_PORT:-40001} go test -tags live ./...
+
+# Manual SOCKS5 proxy
 cd backend && OPENCODE_LIVE_PROXY=socks5://127.0.0.1:1080 go test -tags live ./...
 ```
 
-`OPENCODE_LIVE_PROXY` is not set and no WARP sidecar/proxy is available in this environment, so the test was **not run** on `2026-12-31T11:11:04Z`; no live statuses or model-shape results are recorded or fabricated. `OPENCODE_UPSTREAM_URL` is required by config with no fallback (`.env.example` example `https://opencode.ai/inference/openai/v1`); `OPENCODE_ANTHROPIC_URL` defaults to `https://opencode.ai/inference/anthropic/v1/messages` and `OPENCODE_MODELS_URL` defaults to `https://opencode.ai/inference/v1/models`. The test uses these env values/defaults and requires `OPENCODE_UPSTREAM_URL`.
+The wrapper is an egress source, not an upstream; its `/_status`, `/_rotate`, and `/health` control API is wrapper-local and never contacted by this test. `OPENCODE_LIVE_PROXY` is not set and no WARP wrapper/proxy is available in this environment, so the test was **not run** on `2026-12-31T11:11:04Z`; no live statuses or model-shape results are recorded or fabricated. `OPENCODE_UPSTREAM_URL` is required by config with no fallback (`.env.example` example `https://opencode.ai/inference/openai/v1`); `OPENCODE_ANTHROPIC_URL` defaults to `https://opencode.ai/inference/anthropic/v1/messages` and `OPENCODE_MODELS_URL` defaults to `https://opencode.ai/inference/v1/models`. The test uses these env values/defaults and requires `OPENCODE_UPSTREAM_URL`.
 
 ### Results
 
 | Timestamp (UTC) | Proxy | `/v1/chat/completions` | `/v1/messages` | `/v1/models` | Models shape | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 2026-12-31T11:11:04Z | unavailable (`OPENCODE_LIVE_PROXY` unset) | not run | not run | not run | not run | Not run: no real proxy/sidecar available; no fake results. |
+| 2026-12-31T11:11:04Z | unavailable (`OPENCODE_LIVE_PROXY` unset) | not run | not run | not run | not run | Not run: no real proxy/wrapper available; no fake results. |
 
 ## Uncertainty
 
