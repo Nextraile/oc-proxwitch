@@ -3,8 +3,10 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -48,24 +50,65 @@ func liveEnvDefault(key, fallback string) string {
 	return fallback
 }
 
-func liveProxyHostPort(t *testing.T) string {
+func liveProxyConfig(t *testing.T) (string, string) {
 	t.Helper()
 	raw := strings.TrimSpace(os.Getenv("OPENCODE_LIVE_PROXY"))
 	if raw == "" {
-		t.Skip("live: OPENCODE_LIVE_PROXY unset; set socks5://host:port with a real proxy")
+		t.Skip("live: OPENCODE_LIVE_PROXY unset; set http://host:port (wrapper HTTP proxy) or socks5://host:port (SOCKS5) with a real proxy")
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "socks5" || parsed.Hostname() == "" || parsed.Port() == "" ||
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "socks5") ||
+		parsed.Hostname() == "" || parsed.Port() == "" ||
 		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		t.Fatalf("live: OPENCODE_LIVE_PROXY must be socks5://host:port, got %q", raw)
+		t.Fatalf("live: OPENCODE_LIVE_PROXY must be http://host:port (wrapper HTTP proxy) or socks5://host:port (SOCKS5), got %q", raw)
 	}
 	hostPort := net.JoinHostPort(parsed.Hostname(), parsed.Port())
 	conn, err := net.DialTimeout("tcp", hostPort, 3*time.Second)
 	if err != nil {
-		t.Skipf("live: proxy %s unavailable: %v", hostPort, err)
+		t.Skipf("live: %s proxy %s unavailable: %v", parsed.Scheme, hostPort, err)
 	}
 	_ = conn.Close()
-	return hostPort
+	return parsed.Scheme, hostPort
+}
+
+type liveBufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *liveBufferedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func liveHTTPConnectDialContext(hostPort string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+		if err != nil {
+			return nil, err
+		}
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("live: write HTTP CONNECT %s via %s: %w", addr, hostPort, err)
+		}
+		reader := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("live: read HTTP CONNECT response %s via %s: %w", addr, hostPort, err)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			status := resp.Status
+			_ = conn.Close()
+			return nil, fmt.Errorf("live: HTTP CONNECT %s via %s failed: %s", addr, hostPort, status)
+		}
+		if reader.Buffered() > 0 {
+			return &liveBufferedConn{Conn: conn, r: reader}, nil
+		}
+		return conn, nil
+	}
 }
 
 func liveUpstreamOptions(t *testing.T) UpstreamOptions {
@@ -88,17 +131,25 @@ func liveUpstreamOptions(t *testing.T) UpstreamOptions {
 	}
 }
 
-func newLiveGateway(t *testing.T, hostPort string, opts UpstreamOptions) *Gateway {
+func newLiveGateway(t *testing.T, scheme, hostPort string, opts UpstreamOptions) *Gateway {
 	t.Helper()
-	socksDialer, err := proxy.SOCKS5("tcp", hostPort, nil, proxy.Direct)
-	if err != nil {
-		t.Fatalf("live: create SOCKS5 dialer for %s: %v", hostPort, err)
-	}
-	dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok {
-			return contextDialer.DialContext(ctx, network, addr)
+	var dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	switch scheme {
+	case "socks5":
+		socksDialer, err := proxy.SOCKS5("tcp", hostPort, nil, proxy.Direct)
+		if err != nil {
+			t.Fatalf("live: create SOCKS5 dialer for %s: %v", hostPort, err)
 		}
-		return socksDialer.Dial(network, addr)
+		dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok {
+				return contextDialer.DialContext(ctx, network, addr)
+			}
+			return socksDialer.Dial(network, addr)
+		}
+	case "http":
+		dialContext = liveHTTPConnectDialContext(hostPort)
+	default:
+		t.Fatalf("live: unsupported proxy scheme %q", scheme)
 	}
 	engine := &liveEngine{lease: rotation.Lease{
 		IP:          hostPort,
@@ -147,9 +198,9 @@ func liveTruncate(raw string, max int) string {
 }
 
 func TestLiveUpstreamEndpoints(t *testing.T) {
-	hostPort := liveProxyHostPort(t)
+	scheme, hostPort := liveProxyConfig(t)
 	upstreamOpts := liveUpstreamOptions(t)
-	gw := newLiveGateway(t, hostPort, upstreamOpts)
+	gw := newLiveGateway(t, scheme, hostPort, upstreamOpts)
 	t.Logf("live config base_url=%s anthropic_url=%s models_url=%s client_version=%s default_model=%s model=%s",
 		upstreamOpts.BaseURL, upstreamOpts.AnthropicURL, upstreamOpts.ModelsURL,
 		upstreamOpts.ClientVersion, upstreamOpts.DefaultModel, liveModel)
