@@ -3,11 +3,16 @@ package warp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"rotator/backend/internal/egress"
 )
@@ -166,9 +171,9 @@ func TestWarpAcquireRequiresLookup(t *testing.T) {
 
 func TestStaticProxyAcquireWithoutRotateCommand(t *testing.T) {
 	proxyURL := "socks5://warp:1080"
-	lookupCalled := false
+	lookupCalls := 0
 	provider := NewStaticProxy(proxyURL, func(_ context.Context, dial func(context.Context, string, string) (net.Conn, error)) (string, error) {
-		lookupCalled = true
+		lookupCalls++
 		if dial == nil {
 			t.Fatal("lookup dial = nil, want proxy dialer")
 		}
@@ -179,8 +184,8 @@ func TestStaticProxyAcquireWithoutRotateCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Acquire() error = %v", err)
 	}
-	if !lookupCalled {
-		t.Fatal("lookup was not called")
+	if lookupCalls != 1 {
+		t.Fatalf("lookup calls = %d, want 1", lookupCalls)
 	}
 	if lease.IP != "203.0.113.10" {
 		t.Fatalf("Acquire() ip = %q, want 203.0.113.10", lease.IP)
@@ -202,12 +207,53 @@ func TestStaticProxyAcquireWithoutRotateCommand(t *testing.T) {
 	}
 
 	second, err := provider.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("second Acquire() error = %v", err)
+	if err == nil {
+		t.Fatal("second Acquire() error = nil, want static single-IP error")
 	}
-	defer func() { _ = second.Close() }()
-	if second.IP != "203.0.113.10" {
-		t.Fatalf("second Acquire() ip = %q, want same static ip", second.IP)
+	wantErr := "static egress has a single IP; configure WARP_ROTATE_URL or use manual proxies"
+	if err.Error() != wantErr {
+		t.Fatalf("second Acquire() error = %q, want %q", err.Error(), wantErr)
+	}
+	if second.IP != "" || second.DialContext != nil || second.Close != nil {
+		t.Fatalf("second Acquire() lease = %+v, want zero lease", second)
+	}
+	if lookupCalls != 1 {
+		t.Fatalf("lookup calls after second Acquire = %d, want 1", lookupCalls)
+	}
+}
+
+func TestStaticProxyFirstFailureDoesNotLockout_R13(t *testing.T) {
+	lookupErr := errors.New("first lookup failed")
+	lookupCalls := 0
+	provider := NewStaticProxy("socks5://warp:1080", func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		lookupCalls++
+		if lookupCalls == 1 {
+			return "", lookupErr
+		}
+		return "203.0.113.10", nil
+	})
+
+	if _, err := provider.Acquire(context.Background()); err == nil {
+		t.Fatal("first Acquire() error = nil, want lookup failure")
+	} else if !errors.Is(err, lookupErr) {
+		t.Fatalf("first Acquire() error = %v, want wrapped lookup error", err)
+	}
+
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("second Acquire() error = %v, want success after failed first attempt", err)
+	}
+	if lease.IP != "203.0.113.10" {
+		t.Fatalf("second Acquire() ip = %q, want 203.0.113.10", lease.IP)
+	}
+	if lease.Close == nil {
+		t.Fatal("second Acquire() Close = nil, want close function")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("lease.Close() = %v", err)
+	}
+	if lookupCalls != 2 {
+		t.Fatalf("lookup calls = %d, want 2", lookupCalls)
 	}
 }
 
@@ -249,4 +295,443 @@ func TestStaticProxyAcquireRejectsInvalidProxyAndLookupErrors(t *testing.T) {
 			t.Fatal("Acquire() error = nil, want empty ip error")
 		}
 	})
+}
+
+type observedControlRequest struct {
+	method           string
+	path             string
+	rawQuery         string
+	hasAuthorization bool
+	authorization    string
+}
+
+func newControlTestServer(
+	t *testing.T,
+	statuses []string,
+	rotateStatus int,
+	rotateBody string,
+) (*httptest.Server, func() []observedControlRequest) {
+	t.Helper()
+	if len(statuses) == 0 {
+		t.Fatal("newControlTestServer requires at least one status response")
+	}
+	var mu sync.Mutex
+	var observed []observedControlRequest
+	statusIndex := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		observed = append(observed, observedControlRequest{
+			method:           r.Method,
+			path:             r.URL.Path,
+			rawQuery:         r.URL.RawQuery,
+			hasAuthorization: len(r.Header.Values("Authorization")) > 0,
+			authorization:    r.Header.Get("Authorization"),
+		})
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_status":
+			mu.Lock()
+			idx := statusIndex
+			if idx >= len(statuses) {
+				idx = len(statuses) - 1
+			} else {
+				statusIndex++
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(statuses[idx]))
+		case r.Method == http.MethodPost && r.URL.Path == "/_rotate":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(rotateStatus)
+			_, _ = w.Write([]byte(rotateBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []observedControlRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]observedControlRequest, len(observed))
+		copy(out, observed)
+		return out
+	}
+}
+
+func wrapperStatusJSON(connected, rotating bool, egressIP string) string {
+	egressValue := "null"
+	if egressIP != "" {
+		egressValue = fmt.Sprintf("%q", egressIP)
+	}
+	return fmt.Sprintf(
+		`{"warp_connected":%t,"rotating":%t,"socks_upstream":"127.0.0.1:40000","protocol":"MASQUE","egress_ip":%s,"prefix64":"198.51.100.0/64","bad_prefixes_count":0}`,
+		connected, rotating, egressValue,
+	)
+}
+
+func newControlTestProvider(server *httptest.Server, token string, cooldown time.Duration) *WARPControlProvider {
+	return NewControlProvider(ControlOptions{
+		ProxyAddr:  "http://127.0.0.1:40001",
+		RotateURL:  server.URL + "/_rotate",
+		Token:      token,
+		Cooldown:   cooldown,
+		HTTPClient: server.Client(),
+	})
+}
+
+func assertControlRequestSequence(t *testing.T, observed []observedControlRequest, want []string) {
+	t.Helper()
+	if len(observed) != len(want) {
+		t.Fatalf("control requests = %+v, want %v", observed, want)
+	}
+	for i := range want {
+		got := observed[i].method + " " + observed[i].path
+		if got != want[i] {
+			t.Fatalf("control request %d = %q, want %q (all: %+v)", i, got, want[i], observed)
+		}
+	}
+}
+
+func findControlRequest(t *testing.T, observed []observedControlRequest, method, path string) observedControlRequest {
+	t.Helper()
+	for _, req := range observed {
+		if req.method == method && req.path == path {
+			return req
+		}
+	}
+	t.Fatalf("request %s %s not found in %+v", method, path, observed)
+	return observedControlRequest{}
+}
+
+func TestControlProviderRotatesWithStatusVerification_R2(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "203.0.113.30"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	if provider.Name() != "warp" {
+		t.Fatalf("Name() = %q, want warp", provider.Name())
+	}
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if lease.IP != "203.0.113.30" {
+		t.Fatalf("Acquire() ip = %q, want post-rotate status ip 203.0.113.30", lease.IP)
+	}
+	if lease.DialContext == nil {
+		t.Fatal("Acquire() DialContext = nil, want proxy dialer")
+	}
+	if lease.Close == nil {
+		t.Fatal("Acquire() Close = nil, want close function")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("lease.Close() = %v", err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatalf("second lease.Close() = %v", err)
+	}
+
+	requests := observed()
+	assertControlRequestSequence(t, requests, []string{"GET /_status", "POST /_rotate", "GET /_status"})
+	rotate := findControlRequest(t, requests, http.MethodPost, "/_rotate")
+	if rotate.rawQuery != "" {
+		t.Fatalf("rotate query = %q, want empty (no force=1)", rotate.rawQuery)
+	}
+}
+
+func TestControlProviderCooldownReturnsRetryable_R13(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+	}, http.StatusOK, `{"ok":false,"rotated":false,"cooldown":true,"old_ip":"198.51.100.10","new_ip":"198.51.100.10"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want cooldown retryable error")
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if !errors.Is(err, egress.ErrCooldown) {
+		t.Fatalf("Acquire() error = %v, want ErrCooldown", err)
+	}
+	if retryable.After != 15*time.Second {
+		t.Fatalf("RetryAfter = %v, want 15s", retryable.After)
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate"})
+}
+
+func TestControlProviderUnchangedReturnsRetryable_R2(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"198.51.100.10"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want unchanged-IP retryable error")
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if !errors.Is(err, egress.ErrIPUnchanged) {
+		t.Fatalf("Acquire() error = %v, want ErrIPUnchanged", err)
+	}
+	if retryable.After != 15*time.Second {
+		t.Fatalf("RetryAfter = %v, want 15s", retryable.After)
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate", "GET /_status"})
+}
+
+func TestControlProviderUnauthorizedNoRetry(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+	}, http.StatusUnauthorized, `{"error":"unauthorized"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want unauthorized error")
+	}
+	var retryable *egress.RetryableError
+	if errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %v, want permanent error, not retryable", err)
+	}
+	if !strings.Contains(err.Error(), "WARP_ROTATE_TOKEN") {
+		t.Fatalf("Acquire() error = %q, want WARP_ROTATE_TOKEN guidance", err.Error())
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate"})
+}
+
+func TestControlProviderRotateFailure503(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+	}, http.StatusServiceUnavailable, `{"ok":false,"rotated":false,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"198.51.100.10"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want rotate failure error")
+	}
+	var retryable *egress.RetryableError
+	if errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %v, want permanent error, not retryable", err)
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("Acquire() error = %q, want status 503 summary", err.Error())
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate"})
+}
+
+func TestControlProviderStatusNotReady(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "warp_disconnected", body: wrapperStatusJSON(false, false, "198.51.100.10")},
+		{name: "rotating", body: wrapperStatusJSON(true, true, "198.51.100.10")},
+		{name: "null_ip", body: wrapperStatusJSON(true, false, "")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, observed := newControlTestServer(t, []string{tc.body}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false}`)
+			provider := newControlTestProvider(server, "", 15*time.Second)
+
+			_, err := provider.Acquire(context.Background())
+			if err == nil {
+				t.Fatal("Acquire() error = nil, want status-not-ready retryable error")
+			}
+			var retryable *egress.RetryableError
+			if !errors.As(err, &retryable) {
+				t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+			}
+			if !errors.Is(err, errStatusNotReady) {
+				t.Fatalf("Acquire() error = %v, want errStatusNotReady", err)
+			}
+			if retryable.After != time.Second {
+				t.Fatalf("RetryAfter = %v, want 1s", retryable.After)
+			}
+			assertControlRequestSequence(t, observed(), []string{"GET /_status"})
+		})
+	}
+}
+
+func TestControlProviderPostRotateStatusNotReady(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, true, "203.0.113.20"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	_, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want post-rotate status retryable error")
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if !errors.Is(err, errStatusNotReady) {
+		t.Fatalf("Acquire() error = %v, want errStatusNotReady", err)
+	}
+	if retryable.After != time.Second {
+		t.Fatalf("RetryAfter = %v, want 1s", retryable.After)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate", "GET /_status"})
+}
+
+func TestControlProviderInvalidStatusPermanent(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "non_200", status: http.StatusInternalServerError, body: "unavailable"},
+		{name: "invalid_json", status: http.StatusOK, body: "{not-json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/_status" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			provider := newControlTestProvider(server, "", 15*time.Second)
+
+			_, err := provider.Acquire(context.Background())
+			if err == nil {
+				t.Fatal("Acquire() error = nil, want permanent status error")
+			}
+			var retryable *egress.RetryableError
+			if errors.As(err, &retryable) {
+				t.Fatalf("Acquire() error = %v, want permanent error, not retryable", err)
+			}
+		})
+	}
+}
+
+func TestControlProviderUsesWrapperOnly_R14(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "203.0.113.20"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	provider := newControlTestProvider(server, "", 15*time.Second)
+
+	if _, err := provider.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	requests := observed()
+	assertControlRequestSequence(t, requests, []string{"GET /_status", "POST /_rotate", "GET /_status"})
+	for _, req := range requests {
+		if req.path != "/_status" && req.path != "/_rotate" {
+			t.Fatalf("unexpected wrapper request path %q; only status/rotate allowed", req.path)
+		}
+	}
+}
+
+func TestControlProviderTokenHeader(t *testing.T) {
+	cases := []struct {
+		name          string
+		token         string
+		wantPresent   bool
+		wantAuthValue string
+	}{
+		{name: "token_set", token: "secret-token", wantPresent: true, wantAuthValue: "Bearer secret-token"},
+		{name: "token_empty", token: "", wantPresent: false, wantAuthValue: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, observed := newControlTestServer(t, []string{
+				wrapperStatusJSON(true, false, "198.51.100.10"),
+				wrapperStatusJSON(true, false, "203.0.113.20"),
+			}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+			provider := newControlTestProvider(server, tc.token, 15*time.Second)
+
+			if _, err := provider.Acquire(context.Background()); err != nil {
+				t.Fatalf("Acquire() error = %v", err)
+			}
+			rotate := findControlRequest(t, observed(), http.MethodPost, "/_rotate")
+			if rotate.hasAuthorization != tc.wantPresent {
+				t.Fatalf("rotate Authorization present = %t, want %t", rotate.hasAuthorization, tc.wantPresent)
+			}
+			if rotate.authorization != tc.wantAuthValue {
+				t.Fatalf("rotate Authorization = %q, want %q", rotate.authorization, tc.wantAuthValue)
+			}
+		})
+	}
+}
+
+func TestControlProviderRejectsInvalidOptions(t *testing.T) {
+	cases := []struct {
+		name string
+		opts ControlOptions
+	}{
+		{
+			name: "non_http_proxy",
+			opts: ControlOptions{
+				ProxyAddr: "socks5://warp:1080",
+				RotateURL: "http://127.0.0.1:40001/_rotate",
+				Cooldown:  time.Second,
+			},
+		},
+		{
+			name: "empty_proxy",
+			opts: ControlOptions{
+				RotateURL: "http://127.0.0.1:40001/_rotate",
+				Cooldown:  time.Second,
+			},
+		},
+		{
+			name: "invalid_rotate_url",
+			opts: ControlOptions{
+				ProxyAddr: "http://127.0.0.1:40001",
+				RotateURL: "ftp://127.0.0.1/_rotate",
+				Cooldown:  time.Second,
+			},
+		},
+		{
+			name: "empty_rotate_url",
+			opts: ControlOptions{
+				ProxyAddr: "http://127.0.0.1:40001",
+				Cooldown:  time.Second,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := NewControlProvider(tc.opts)
+			_, err := provider.Acquire(context.Background())
+			if err == nil {
+				t.Fatal("Acquire() error = nil, want option validation error")
+			}
+			var retryable *egress.RetryableError
+			if errors.As(err, &retryable) {
+				t.Fatalf("Acquire() error = %v, want permanent option validation error", err)
+			}
+		})
+	}
 }
