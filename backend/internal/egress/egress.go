@@ -44,7 +44,8 @@ func (e *RetryableError) Unwrap() error { return e.Err }
 func (e *RetryableError) Is(target error) bool { return errors.Is(e.Err, target) }
 
 var (
-	ErrCooldown    = errors.New("egress rotate cooldown")
-	ErrIPUnchanged = errors.New("egress ip unchanged")
-	ErrNoProxies   = errors.New("no manual proxies configured")
+	ErrCooldown                = errors.New("egress rotate cooldown")
+	ErrIPUnchanged             = errors.New("egress ip unchanged")
+	ErrNoProxies               = errors.New("no manual proxies configured")
+	ErrTraceVerificationFailed = errors.New("egress trace verification failed")
 )

@@ -736,6 +736,183 @@ func TestControlProviderRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
+type fakeTraceProxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	lines  []string
+}
+
+func newFakeTraceProxy(t *testing.T, status int, body string) *fakeTraceProxy {
+	t.Helper()
+	proxy := &fakeTraceProxy{}
+	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "connect required", http.StatusMethodNotAllowed)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		if err := rw.Flush(); err != nil {
+			return
+		}
+		reqLine, err := rw.ReadString('\n')
+		if err != nil {
+			return
+		}
+		for {
+			line, err := rw.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if line == "\r\n" || line == "\n" {
+				break
+			}
+		}
+		proxy.mu.Lock()
+		proxy.lines = append(proxy.lines, strings.TrimSpace(reqLine))
+		proxy.mu.Unlock()
+		_, _ = fmt.Fprintf(rw, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			status, http.StatusText(status), len(body), body)
+		_ = rw.Flush()
+	}))
+	t.Cleanup(proxy.server.Close)
+	return proxy
+}
+
+func (p *fakeTraceProxy) requestLines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.lines...)
+}
+
+func newTraceTestProvider(
+	server *httptest.Server,
+	proxyURL string,
+	traceURL string,
+	callback func(string),
+) *WARPControlProvider {
+	return NewControlProvider(ControlOptions{
+		ProxyAddr:       proxyURL,
+		RotateURL:       server.URL + "/_rotate",
+		Cooldown:        15 * time.Second,
+		HTTPClient:      server.Client(),
+		VerifyTrace:     true,
+		TraceURL:        traceURL,
+		OnTraceVerified: callback,
+	})
+}
+
+func TestTraceVerifyOK_A3(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "203.0.113.20"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	traceProxy := newFakeTraceProxy(t, http.StatusOK, "fl=1\nh=www.cloudflare.com\nip=203.0.113.20\nts=1\nwarp=on\n")
+	var callbackCalls int
+	var callbackIP string
+	provider := newTraceTestProvider(server, traceProxy.server.URL,
+		"http://trace.test/cdn-cgi/trace", func(ip string) {
+			callbackCalls++
+			callbackIP = ip
+		})
+
+	lease, err := provider.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if lease.IP != "203.0.113.20" {
+		t.Fatalf("Acquire() ip = %q, want 203.0.113.20", lease.IP)
+	}
+	if !lease.TraceChecked || !lease.TraceVerified {
+		t.Fatalf("lease trace flags = checked %t verified %t, want both true", lease.TraceChecked, lease.TraceVerified)
+	}
+	if lease.DialContext == nil || lease.Close == nil {
+		t.Fatalf("lease dialer/close = %v/%v, want non-nil", lease.DialContext != nil, lease.Close != nil)
+	}
+	if callbackCalls != 1 || callbackIP != "203.0.113.20" {
+		t.Fatalf("trace callback = calls %d ip %q, want 1 and 203.0.113.20", callbackCalls, callbackIP)
+	}
+	lines := traceProxy.requestLines()
+	if len(lines) != 1 || lines[0] != "GET /cdn-cgi/trace HTTP/1.1" {
+		t.Fatalf("trace lease requests = %v, want GET /cdn-cgi/trace through lease dialer", lines)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate", "GET /_status"})
+}
+
+func TestTraceVerifyNoWarp_A3(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "203.0.113.20"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	traceProxy := newFakeTraceProxy(t, http.StatusOK, "fl=1\nip=203.0.113.20\nwarp=off\n")
+	var callbackCalls int
+	provider := newTraceTestProvider(server, traceProxy.server.URL,
+		"http://trace.test/cdn-cgi/trace", func(string) { callbackCalls++ })
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want trace verification failure")
+	}
+	if !errors.Is(err, egress.ErrTraceVerificationFailed) {
+		t.Fatalf("Acquire() error = %v, want ErrTraceVerificationFailed", err)
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if retryable.After != 15*time.Second {
+		t.Fatalf("RetryAfter = %v, want 15s", retryable.After)
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil || lease.TraceChecked || lease.TraceVerified {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	if callbackCalls != 0 {
+		t.Fatalf("trace callback calls = %d, want 0", callbackCalls)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate", "GET /_status"})
+}
+
+func TestTraceVerifySameIP_A3(t *testing.T) {
+	server, observed := newControlTestServer(t, []string{
+		wrapperStatusJSON(true, false, "198.51.100.10"),
+		wrapperStatusJSON(true, false, "203.0.113.20"),
+	}, http.StatusOK, `{"ok":true,"rotated":true,"cooldown":false,"old_ip":"198.51.100.10","new_ip":"203.0.113.20"}`)
+	traceProxy := newFakeTraceProxy(t, http.StatusOK, "fl=1\nip=198.51.100.10\nwarp=on\n")
+	var callbackCalls int
+	provider := newTraceTestProvider(server, traceProxy.server.URL,
+		"http://trace.test/cdn-cgi/trace", func(string) { callbackCalls++ })
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want trace verification failure")
+	}
+	if !errors.Is(err, egress.ErrTraceVerificationFailed) {
+		t.Fatalf("Acquire() error = %v, want ErrTraceVerificationFailed", err)
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil || lease.TraceChecked || lease.TraceVerified {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	if callbackCalls != 0 {
+		t.Fatalf("trace callback calls = %d, want 0", callbackCalls)
+	}
+	assertControlRequestSequence(t, observed(), []string{"GET /_status", "POST /_rotate", "GET /_status"})
+}
+
 func newTimeoutControlProvider(server *httptest.Server, timeout, cooldown time.Duration) *WARPControlProvider {
 	return NewControlProvider(ControlOptions{
 		ProxyAddr:  "http://127.0.0.1:40001",
