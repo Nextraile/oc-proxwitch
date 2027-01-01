@@ -19,6 +19,7 @@ func (g *Gateway) streamResponse(
 	w http.ResponseWriter,
 	resp *fhttp.Response,
 	lease rotation.Lease,
+	plan *RequestPlan,
 ) (bool, error) {
 	reader := bufio.NewReader(resp.Body)
 	if _, err := reader.Peek(1); err != nil {
@@ -49,7 +50,9 @@ func (g *Gateway) streamResponse(
 			if errors.Is(readErr, io.EOF) {
 				return true, nil
 			}
-			g.burnAndRotate(ctx, lease.IP, classifyGatewayError(readErr))
+			reason := classifyGatewayError(readErr)
+			g.logAttemptError(ctx, lease, plan, reason, readErr)
+			g.burnAndRotate(ctx, lease.IP, reason)
 			_ = resp.Body.Close()
 			panic(http.ErrAbortHandler)
 		}

@@ -267,6 +267,21 @@ func validateURL(raw string) error {
 	return nil
 }
 
+// keyShareCurvesForJA3 selects TLS 1.3 key shares matching the JA3 curve list.
+// Group 4588 is X25519MLKEM768; peers that select it via HelloRetryRequest
+// reject clients that do not offer its key share.
+func keyShareCurvesForJA3(ja3 string) []string {
+	parts := strings.Split(ja3, ",")
+	if len(parts) >= 4 {
+		for _, curve := range strings.Split(parts[3], "-") {
+			if curve == "4588" {
+				return []string{"X25519MLKEM768", "X25519"}
+			}
+		}
+	}
+	return []string{"X25519"}
+}
+
 func buildClientProfile(name, ja3 string, contractAlgs []string, http2 bool) (profiles.ClientProfile, error) {
 	sigAlgs := make([]string, 0, len(contractAlgs))
 	for _, alg := range contractAlgs {
@@ -283,7 +298,7 @@ func buildClientProfile(name, ja3 string, contractAlgs []string, http2 bool) (pr
 	factory, err := tls_client.GetSpecFactoryFromJa3String(
 		ja3, sigAlgs, nil,
 		[]string{"1.3", "1.2"},
-		[]string{"X25519"},
+		keyShareCurvesForJA3(ja3),
 		alpn, nil, nil, nil, nil, 0,
 	)
 	if err != nil {
