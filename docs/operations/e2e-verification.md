@@ -16,9 +16,9 @@ Related references:
 - Repository checkout and `.env` copied from `.env.example`.
 - Docker and Docker Compose for the Compose path, or a running backend for a
   local path.
-- A real egress source: a reachable proxy/SOCKS5 endpoint or a reachable WARP
-  sidecar. **Never** use TEST-NET/documentation addresses or fabricated
-  proxies for verification.
+- A real egress source: a reachable proxy/SOCKS5 endpoint or a reachable
+  WARP rotating wrapper (`warp-rotating-proxy`). **Never** use
+  TEST-NET/documentation addresses or fabricated proxies for verification.
 - Proxy reachability and exit-IP check (run on the host):
 
 ```bash
@@ -65,23 +65,26 @@ it is absent.
    `MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`. For a local non-Compose
    run, the host default is `./data/proxies.txt`.
 
-3. Start the stack. Default mode (manual proxy fallback, no WARP sidecar):
+3. Start the stack. Default mode (manual proxy fallback, no WARP wrapper):
 
    ```bash
    docker compose --env-file .env -f docker/docker-compose.yml up --build
    ```
 
-   Optional WARP sidecar mode:
+   Optional rotating WARP wrapper mode (build the local image first):
 
    ```bash
-   docker compose --env-file .env -f docker/docker-compose.yml --profile warp up --build
+   make warp-build
+   docker compose --env-file .env -f docker/docker-compose.yml --profile warp up
    ```
 
-   The WARP sidecar requires `/dev/net/tun` and the capabilities in the
-   Compose service. On Windows 11 use Docker Desktop with the WSL2 backend and
-   verify `/dev/net/tun` is available; otherwise use the manual proxy path.
-   See [Deployment](../spec/architecture/deployment.md) for the sidecar
-   capabilities, sysctls, Windows note, and fallback selection details.
+   The wrapper image is `opencode-proxwitch/warp-rotating-proxy:v0.2.5`
+   (`pull_policy: never`) built from pinned tag `v0.2.5` with fixed container
+   port `40001` (host loopback `${WARP_PROXY_PORT:-40001}`). It requires
+   `/dev/net/tun` and `NET_ADMIN`. On Windows 11 use Docker Desktop with the
+   WSL2 backend and verify `/dev/net/tun` is available; otherwise use the manual
+   proxy path. See [Deployment](../spec/architecture/deployment.md) for ports,
+   health, mode precedence, and fallback details.
 
 4. Wait for the backend health check:
 
@@ -151,48 +154,58 @@ note it in the live-verification section of
 | `5xx` | Upstream outage or failure; the gateway passes it through without burning the IP. | Stop and report; retry after the upstream recovers. Do not burn the IP for this. |
 | `503` | Gateway has no ready lease, rotation wait timed out, or retry budget was exhausted (check `retry-after`). | Check `/api/v1/status`, egress reachability, and `rotation.log`; report. |
 
-## WARP sidecar, fallback, and live test
+## WARP wrapper, fallback, and live test
 
-Check sidecar health from the host:
+The wrapper publishes fixed container port `40001` (internal SOCKS5 stays on
+`127.0.0.1:40000` inside the container) to host loopback
+`127.0.0.1:${WARP_PROXY_PORT:-40001}`. Check health, status, and rotation from
+the host:
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml --profile warp ps
-nc -z 127.0.0.1 "${WARP_SOCKS_PORT:-1080}"
+curl -fsS "http://127.0.0.1:${WARP_PROXY_PORT:-40001}/health"
+make warp-status
+make warp-rotate
 ```
 
-The backend entrypoint performs a bounded TCP check of `WARP_PROXY_ADDR`
-(default `socks5://warp:1080`) with retries. The selection chain is:
+`make warp-status` calls `/_status`; `make warp-rotate` POSTs `/_rotate`
+(adding `Authorization: Bearer $WARP_ROTATE_TOKEN` only when set). The backend
+uses wrapper endpoints `/_status`, `/_rotate`, and `/health` only; there is no
+upstream probe and no periodic rotation.
 
-1. WARP reachable → `EGRESS_SOURCE=warp`.
+The entrypoint polls the wrapper health URL derived from `WARP_ROTATE_URL`
+(or `WARP_PROXY_ADDR`) with `WARP_CHECK_RETRIES` (default 30, one second apart)
+and requires `warp_connected:true`. Selection chain:
+
+1. Wrapper healthy → `EGRESS_SOURCE=warp`.
 2. Otherwise `MANUAL_PROXY_FILE` exists with a non-comment, non-empty line →
    `EGRESS_SOURCE=manual` with a warning.
 3. Otherwise the entrypoint prints a clear error and exits `1`.
 
-With the WARP sidecar, `WARP_PROXY_ADDR` selects static-proxy mode: one exit IP
-is reused and the sidecar does not provide automatic rotation. After that IP
-is burned, the same candidate is rejected by R2/R13 and rotation fails
-honestly. Restart the sidecar manually if a new exit IP is needed; no periodic
-or background IP rotation is added (R11). A reachable sidecar is not proof of
-automatic rotation; follow the status table above.
+`WARP_ROTATE_MODE=control-api` (default) uses the wrapper when
+`WARP_PROXY_ADDR` is `http://...`; legacy `socks5://warp:1080` is rejected with
+migration guidance. `WARP_ROTATE_MODE=static` keeps a single exit IP and fails
+fast after the first lease with
+`static egress has a single IP; configure WARP_ROTATE_URL or use manual proxies`;
+after a burn, rotation fails honestly (no periodic rotation, R11). A reachable
+wrapper is not proof of automatic rotation; follow `/api/v1/status` above.
 
-Run the live verification test from the repository root (it needs a real
-SOCKS5 proxy and `OPENCODE_UPSTREAM_URL` in the environment):
-
-```bash
-cd backend && OPENCODE_LIVE_PROXY=socks5://127.0.0.1:${WARP_SOCKS_PORT:-1080} go test -tags live ./...
-```
-
-When running from inside the Compose network, the sidecar address is
-`socks5://warp:1080`:
+Run the live verification test from the repository root (it needs a real proxy
+and `OPENCODE_UPSTREAM_URL` in the environment):
 
 ```bash
-cd backend && OPENCODE_LIVE_PROXY=socks5://warp:1080 go test -tags live ./...
+# Wrapper HTTP CONNECT proxy
+cd backend && OPENCODE_LIVE_PROXY=http://127.0.0.1:${WARP_PROXY_PORT:-40001} go test -tags live ./...
+
+# Manual SOCKS5 proxy
+cd backend && OPENCODE_LIVE_PROXY=socks5://127.0.0.1:1080 go test -tags live ./...
 ```
 
-The test only accepts `socks5://host:port`, skips honestly when the proxy is
-unset or unreachable, sends one request each to `/v1/chat/completions`,
-`/v1/messages`, and `/v1/models`, and records actual statuses without
-fabricating results. Record observed results or the explicit not-run reason in
+The test accepts `http://host:port` (wrapper HTTP CONNECT) or
+`socks5://host:port`, skips honestly when the proxy is unset or unreachable,
+sends one request each to `/v1/chat/completions`, `/v1/messages`, and
+`/v1/models`, and records actual statuses without fabricating results. Record
+observed results or the explicit not-run reason in
 [`upstream-contract.md`](../spec/architecture/upstream-contract.md#live-verification),
 including the `/v1/models` shape check and any gap.
 
@@ -200,11 +213,13 @@ including the `/v1/models` shape check and any gap.
 
 | Done | Check | Expected |
 | :--- | :--- | :--- |
-| [ ] | Real proxy or reachable WARP sidecar confirmed; not TEST-NET. | `curl -x <proxy> https://api.ipify.org` returns a public IP. |
+| [ ] | Real proxy or reachable WARP wrapper confirmed; not TEST-NET. | `curl -x <proxy> https://api.ipify.org` returns a public IP. |
 | [ ] | `.env` created and `OPENCODE_UPSTREAM_URL` set. | Config loads without missing required URL. |
-| [ ] | Manual proxies at repo-root `data/proxies.txt` or WARP `--profile warp` selected. | Compose sees `/app/manual-data/proxies.txt` or WARP is reachable. |
+| [ ] | Manual proxies at repo-root `data/proxies.txt` or wrapper built via `make warp-build` and `--profile warp` selected. | Compose sees `/app/manual-data/proxies.txt` or wrapper `/health` returns `status:ok`, `warp_connected:true`. |
+| [ ] | `make warp-status` and (optional) `make warp-rotate` checked on host `WARP_PROXY_PORT`. | `/_status` shows connected and non-null `egress_ip`; rotation reports `ok` or cooldown. |
 | [ ] | Stack started and `/health` responds. | Backend is listening and healthy. |
 | [ ] | `/api/v1/status` checked. | `active-ip` is non-null after startup rotation; no manual rotation POST needed. |
+| [ ] | Static mode (`WARP_ROTATE_MODE=static`) fail-fast understood. | Second acquisition fails with the documented single-IP error; no periodic rotation. |
 | [ ] | Chat request sent with explicit `"model":"big-pickle"`. | Status interpreted with the table above; body was not rewritten. |
 | [ ] | Logs present under `logs/backend/` and `logs/frontend.log`. | Expected module entries exist; no log files staged by git. |
 | [ ] | Live test run or explicitly skipped. | Actual statuses and `/v1/models` shape/gap recorded in `upstream-contract.md`, or explicit not-run reason. |

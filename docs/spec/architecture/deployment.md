@@ -15,11 +15,12 @@
 Run from the repository root with `.env` copied from `.env.example`:
 
 ```bash
-# Default: manual proxy file fallback (no WARP sidecar)
+# Default: manual proxy file fallback (no WARP wrapper container)
 docker compose --env-file .env -f docker/docker-compose.yml up --build
 
-# Optional WARP sidecar profile
-docker compose --env-file .env -f docker/docker-compose.yml --profile warp up --build
+# Optional rotating WARP wrapper profile (build local image first)
+make warp-build
+docker compose --env-file .env -f docker/docker-compose.yml --profile warp up
 ```
 
 The backend and frontend bind-mount repo-root `logs/` at `/app/logs`; the backend
@@ -28,69 +29,111 @@ writes `logs/backend/{api,gateway,rotation}.log` and the frontend writes
 `.gitignore` ignores them except `.gitkeep` files. See
 [Task 25 — Split flat logs](../tasks/task-25-split-logs.md).
 
-## Optional WARP sidecar
+## Optional WARP rotating wrapper
 
-The `warp` service is disabled by default and enabled with `--profile warp`.
-It uses `zhengxiongzhao/warp-svc:latest-micro` (documented `:latest-micro` tag)
-and exposes SOCKS5 on `warp:1080` inside the Compose network. It publishes the
-SOCKS5 port only on host loopback: `127.0.0.1:${WARP_SOCKS_PORT:-1080}:1080`
-(default `WARP_SOCKS_PORT=1080`). See
+The `warp-rotating-proxy` service is disabled by default and enabled with
+`--profile warp`. It uses the local image
+`opencode-proxwitch/warp-rotating-proxy:v0.2.5` (`pull_policy: never`,
+`restart: unless-stopped`) built from upstream tag `v0.2.5` pinned at commit
+`fe4bc26e32d0aa297b270015d0ffffd94669cf07` in
+`.cache/warp-rotating-proxy-v0.2.5`. See
 [Task 26 — WARP Docker integration](../tasks/task-26-warp-docker.md).
 
-The service requires:
+- Compose maps host loopback `${WARP_PROXY_PORT:-40001}` (`WARP_PROXY_PORT=40001`
+  default, validated `1..65535`) to fixed container port `40001`; the wrapper
+  always listens on `40001` and serves internal SOCKS5 on `127.0.0.1:40000`.
+- Wrapper env: `WARP_PROXY_HOST=0.0.0.0`, `WARP_PROXY_PORT=40001`,
+  internal SOCKS5 listener on `127.0.0.1:40000` (not host-published),
+  `WARP_PROTOCOL=MASQUE`, `WARP_ROTATE_COOLDOWN=${WARP_ROTATE_COOLDOWN:-15}`,
+  `WARP_ROTATE_TOKEN=${WARP_ROTATE_TOKEN:-}`.
+- Minimal privileges: `cap_add: [NET_ADMIN]`, device `/dev/net/tun`, persistent
+  volume `warp-data:/var/lib/cloudflare-warp`; no `sysctls`,
+  `device_cgroup_rules`, `MKNOD`, or `AUDIT_WRITE`.
+- Healthcheck: `python3` GET `http://127.0.0.1:40001/health`, interval `5s`,
+  retries `12`, start period `10s`.
+- Backend uses fixed targets `WARP_PROXY_ADDR=http://warp-rotating-proxy:40001`
+  and `WARP_ROTATE_URL=http://warp-rotating-proxy:40001/_rotate`; there is no
+  backend `depends_on` so manual fallback works when the profile is absent.
 
-- `devices: ['/dev/net/tun']`
-- `device_cgroup_rules: ['c 10:200 rwm']`
-- `cap_add: [NET_ADMIN, MKNOD, AUDIT_WRITE]`
-- `sysctls`: `net.ipv4.ip_forward=1`, `net.ipv4.conf.all.src_valid_mark=1`
-- persistent volume `warp-data:/var/lib/cloudflare-warp`
+### Control API contract
 
-It sets `BIND_PORT=1080`, `LOG_LEVEL=error`, `WARP_AUTO_RESTART=1`,
-`WARP_MONITOR_INTERVAL=30`, and `restart: always`. `WARP_AUTO_RESTART` is
-container self-healing, not IP rotation. `MicroWARP` is an alternative
-lower-footprint image if `warp-svc` is too heavy; it is not configured by
-default.
+The wrapper is the egress source, not an upstream; its control API is
+wrapper-local (R14). The backend provider performs one attempt per `Acquire`
+with no internal retry loop:
+
+| Endpoint | Request | Response and handling |
+| :--- | :--- | :--- |
+| `/_status` (derived from `WARP_ROTATE_URL` origin) | `GET` | `200` JSON with `warp_connected`, `rotating`, `egress_ip` (`null` when down), plus wrapper fields `socks_upstream`, `protocol`, `prefix64`, `bad_prefixes_count`. Requires `warp_connected:true`, `rotating:false`, non-empty `egress_ip`; not ready is retryable after `1s`; non-`200` or invalid JSON is permanent. |
+| `/_rotate` (exact `WARP_ROTATE_URL`, no `?force=1`) | `POST`, optional `Authorization: Bearer <WARP_ROTATE_TOKEN>`, no body | `200`/`503` JSON `ok`, `rotated`, `cooldown`, `old_ip`, `new_ip`. `401` is permanent and names `WARP_ROTATE_TOKEN`. `cooldown:true` is retryable `ErrCooldown` after `WARP_ROTATE_COOLDOWN` (default `15s`) without burning. `503`/`ok:false`/`cooldown:false` is permanent. `200`/`ok:true`/`cooldown:false` verifies via `/_status`; unchanged IP is retryable `ErrIPUnchanged` after the cooldown; changed IP returns the proxy lease. |
+| `/health` | `GET` | Wrapper health (`status`, `warp_connected`); used by Compose healthcheck and entrypoint only. |
+
+Cooldown is shared through `WARP_ROTATE_COOLDOWN`; `WARP_ROTATE_TOKEN` is
+optional and empty by default (no auth header sent when empty). No standalone
+upstream probe and no periodic rotation are added (R11, R14), and the gateway
+performs no account-level fallback (R15). Retries are bounded by R13.
+
+### Modes and precedence
+
+`EGRESS_SOURCE=warp` selects among three paths:
+
+1. `WARP_ROTATE_MODE=static` requires non-empty `WARP_PROXY_ADDR` (existing
+   `http://` or `socks5://` proxy validation) and uses `warp.NewStaticProxy`.
+   The first successful `Acquire` returns the lease; every later `Acquire` fails
+   fast with `static egress has a single IP; configure WARP_ROTATE_URL or use
+   manual proxies`. A failed first attempt does not lock out retries. No
+   periodic rotation (R11); burned IPs are rejected by R2/R13 and rotation fails
+   honestly.
+2. `WARP_ROTATE_MODE=control-api` (default) with non-empty `WARP_PROXY_ADDR`
+   requires an `http://` proxy URL and uses `WARPControlProvider`. Legacy
+   `WARP_PROXY_ADDR=socks5://warp:1080` is rejected with migration guidance:
+   use `http://warp-rotating-proxy:40001`, leave empty for CLI/TUN, or use
+   `EGRESS_SOURCE=manual`.
+3. `WARP_ROTATE_MODE=control-api` with empty `WARP_PROXY_ADDR` keeps host
+   `WARP_ROTATE_COMMAND` warp-cli/TUN mode; `WARP_ROTATE_COMMAND` is then
+   required.
+
+`make check-warp` reports host `warp-cli` availability (`where` on Windows,
+`command -v` on Unix) without failing when absent.
 
 ### Windows 11 note
 
-`/dev/net/tun` must be available inside the Docker Linux VM. On Windows 11 use
-Docker Desktop with the WSL2 backend and verify `/dev/net/tun` exists in the
-Linux environment before enabling the `warp` profile. Without TUN support the
-sidecar cannot create its tunnel; use the manual proxy fallback instead.
-
-### Static proxy limitation
-
-`WARP_PROXY_ADDR=socks5://warp:1080` selects static-proxy WARP mode. It does
-not run `WARP_ROTATE_COMMAND` or check for an IP change. The sidecar provides a
-single exit IP; after that IP is burned the same candidate is rejected by R2/R13
-and rotation fails honestly. Restart the sidecar manually (`docker compose ...
-restart warp`) if a new exit IP is needed. No periodic rotation is added (R11),
-and the gateway performs no account-level fallback (R15).
-
-If `WARP_PROXY_ADDR` is empty, `EGRESS_SOURCE=warp` uses the existing
-`WARP_ROTATE_COMMAND` warp-cli/TUN mode instead. `make check-warp` reports
-`warp-cli` availability on the host (`where` on Windows, `command -v` on Unix)
-without failing when it is absent.
+`/dev/net/tun` must exist inside the Docker Linux VM. On Windows 11 use Docker
+Desktop with the WSL2 backend and verify `/dev/net/tun` before enabling the
+`warp` profile; without TUN the wrapper cannot create its tunnel, so use manual
+proxies.
 
 ## Egress selection and fallback
 
 `backend/entrypoint.sh` prepares `/app/logs/backend` and `/app/data` as root,
 then selects the egress mode before dropping to `rotator` via `su-exec`:
 
-1. Check `WARP_PROXY_ADDR` with a bounded TCP retry loop
-   (`WARP_CHECK_RETRIES`, default 15, one second apart). If reachable, set
-   `EGRESS_SOURCE=warp`.
+1. Derive wrapper health from `WARP_ROTATE_URL` (`.../_rotate` → `.../health`)
+   or an `http://` `WARP_PROXY_ADDR`; poll with `WARP_CHECK_RETRIES` (default
+   30, one second apart) using `wget` and require both `"status":"ok"` and
+   `"warp_connected":true`. If healthy, set `EGRESS_SOURCE=warp`.
 2. Otherwise, if `MANUAL_PROXY_FILE` exists with at least one non-comment,
-   non-empty line, set `EGRESS_SOURCE=manual` and print a warning.
-3. Otherwise print a clear error and exit 1.
+   non-empty line, set `EGRESS_SOURCE=manual` and print a warning naming the
+   health URL and `WARP_PROXY_ADDR`.
+3. Otherwise print a clear error listing `WARP_PROXY_ADDR`, health URL,
+   `WARP_ROTATE_URL`, `MANUAL_PROXY_FILE`, and `make warp-build`/`--profile
+   warp`, then exit 1.
 
-Fallback chain: WARP → manual proxy → clear error (W3). For Compose, the
+Fallback chain: wrapper → manual proxy → clear error (W3). For Compose, the
 backend mounts repo-root `data/` read-only at `/app/manual-data` and sets
 `MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`; on the host, the default is
-`./data/proxies.txt`. `WARP_PROXY_ADDR` defaults to `socks5://warp:1080` in
-Compose and `.env.example`. `OPENCODE_LIVE_PROXY` is an optional
+`./data/proxies.txt`. Go config keeps `WARP_PROXY_ADDR` default empty to
+preserve CLI/TUN precedence; `.env.example` and Compose set the wrapper URL.
+`OPENCODE_LIVE_PROXY` is an optional `http://host:port` (wrapper) or
 `socks5://host:port` proxy for live verification tests, not the runtime egress
 setting.
+
+### Wrapper Make targets
+
+- `make warp-build` clones the pinned tag into `.cache/`, verifies the commit
+  SHA, and builds `opencode-proxwitch/warp-rotating-proxy:v0.2.5` locally.
+- `make warp-status` calls `http://127.0.0.1:${WARP_PROXY_PORT:-40001}/_status`.
+- `make warp-rotate` POSTs `/_rotate` to the same host port, adding
+  `Authorization: Bearer` only when `WARP_ROTATE_TOKEN` is set.
 
 ## Logging
 
