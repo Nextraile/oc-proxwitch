@@ -622,3 +622,127 @@ func TestStreamSafetyTimeout_R3(t *testing.T) {
 	default:
 	}
 }
+
+func TestFailureCooldownBlocks_R22(t *testing.T) {
+	store := newMemStore()
+	clock := newFakeClock()
+	burner := &fakeBurner{}
+	active := domain.IP("203.0.113.1")
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "203.0.113.20", nil }),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return false }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{
+		ActiveIP:        &active,
+		Burner:          burner,
+		Now:             clock.Now,
+		FailureCooldown: 300 * time.Second,
+	})
+
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("first Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed || completed.Error == nil ||
+		completed.Error.Code != domain.RotationErrorMaxAttemptsExhausted {
+		t.Fatalf("failed rotation = %+v, want max_attempts_exhausted", completed)
+	}
+
+	if _, err := engine.Trigger(context.Background(), domain.TriggerManual); !errors.Is(err, ErrFailureCooldown) {
+		t.Fatalf("Trigger() during cooldown error = %v, want ErrFailureCooldown", err)
+	}
+	if err := engine.BurnAndRotateAsync(context.Background(), "203.0.113.1", domain.BurnReasonQuotaExceeded); !errors.Is(err, ErrFailureCooldown) {
+		t.Fatalf("BurnAndRotateAsync() during cooldown error = %v, want ErrFailureCooldown", err)
+	}
+	if calls := burner.snapshot(); len(calls) != 0 {
+		t.Fatalf("burn calls during cooldown = %+v, want none", calls)
+	}
+	if activeIP := engine.ActiveIP(); activeIP == nil || *activeIP != active {
+		t.Fatalf("ActiveIP() during cooldown = %v, want %s", activeIP, active)
+	}
+	store.mu.Lock()
+	rotationCount := len(store.rotations)
+	store.mu.Unlock()
+	if rotationCount != 1 {
+		t.Fatalf("rotation count during cooldown = %d, want 1", rotationCount)
+	}
+}
+
+func TestFailureCooldownEgressFailure_R22(t *testing.T) {
+	clock := newFakeClock()
+	searcher := mustSearcher(t, SearchOptions{
+		Egress:      egressFunc(func(context.Context) (string, error) { return "", errors.New("warp rotate failed") }),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return true }),
+		MaxAttempts: 2,
+	})
+	engine := mustEngine(t, newMemStore(), searcher, EngineOptions{
+		Now:             clock.Now,
+		FailureCooldown: 300 * time.Second,
+	})
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed || completed.Error == nil ||
+		completed.Error.Code != domain.RotationErrorEgressSourceFailed {
+		t.Fatalf("failed rotation = %+v, want egress_source_failed", completed)
+	}
+	if _, err := engine.Trigger(context.Background(), domain.TriggerManual); !errors.Is(err, ErrFailureCooldown) {
+		t.Fatalf("Trigger() after egress failure error = %v, want ErrFailureCooldown", err)
+	}
+}
+
+func TestFailureCooldownExpires_R22(t *testing.T) {
+	clock := newFakeClock()
+	succeed := false
+	active := domain.IP("203.0.113.1")
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(context.Context) (string, error) { return "203.0.113.10", nil }),
+		Pool: poolFunc(func(candidate, activeIP domain.IP) bool {
+			return succeed && candidate != activeIP
+		}),
+		MaxAttempts: 2,
+		Now:         clock.Now,
+	})
+	engine := mustEngine(t, newMemStore(), searcher, EngineOptions{
+		ActiveIP:        &active,
+		Now:             clock.Now,
+		FailureCooldown: 300 * time.Second,
+	})
+
+	first, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("first Trigger() error = %v", err)
+	}
+	if completed, err := engine.WaitForCompletion(context.Background(), first.ID, time.Second); err != nil || completed.Status != domain.RotationStatusFailed {
+		t.Fatalf("first rotation = %+v, err=%v, want failed", completed, err)
+	}
+
+	clock.Advance(299 * time.Second)
+	if _, err := engine.Trigger(context.Background(), domain.TriggerManual); !errors.Is(err, ErrFailureCooldown) {
+		t.Fatalf("Trigger() before expiry error = %v, want ErrFailureCooldown", err)
+	}
+
+	clock.Advance(time.Second)
+	succeed = true
+	second, err := engine.Trigger(context.Background(), domain.TriggerManual)
+	if err != nil {
+		t.Fatalf("Trigger() at expiry error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), second.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() at expiry error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("second rotation status = %q, want succeeded", completed.Status)
+	}
+}

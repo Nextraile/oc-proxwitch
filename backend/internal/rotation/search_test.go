@@ -61,6 +61,12 @@ func (c *fakeClock) Sleeps() []time.Duration {
 	return append([]time.Duration(nil), c.sleeps...)
 }
 
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 func TestSearcherRetriesInvalidCandidates_R13(t *testing.T) {
 	sequence := []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"}
 	calls := 0
