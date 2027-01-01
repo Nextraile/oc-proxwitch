@@ -113,7 +113,7 @@ func run() error {
 	registry.Start(ctx)
 	defer registry.Stop()
 
-	provider, err := newEgressProvider(cfg)
+	provider, err := newEgressProvider(cfg, rotationLogger)
 	if err != nil {
 		return err
 	}
@@ -234,26 +234,45 @@ func run() error {
 	return server.Run(ctx)
 }
 
-func newEgressProvider(cfg config.Config) (egress.Provider, error) {
+func newEgressProvider(cfg config.Config, logger *slog.Logger) (egress.Provider, error) {
+	warnTraceIgnored := func() {
+		if cfg.WarpVerifyTrace && logger != nil {
+			logger.Warn("WARP_VERIFY_TRACE ignored: trace verification requires control-api wrapper mode",
+				"egress_source", string(cfg.EgressSource),
+				"warp_rotate_mode", string(cfg.WarpRotateMode))
+		}
+	}
 	switch cfg.EgressSource {
 	case config.EgressSourceWarp:
 		switch cfg.WarpRotateMode {
 		case config.WarpRotateModeStatic:
+			warnTraceIgnored()
 			return warp.NewStaticProxy(cfg.WarpProxyAddr, nil), nil
 		case config.WarpRotateModeControlAPI:
 			if strings.TrimSpace(cfg.WarpProxyAddr) != "" {
-				return warp.NewControlProvider(warp.ControlOptions{
-					ProxyAddr: cfg.WarpProxyAddr,
-					RotateURL: cfg.WarpRotateURL,
-					Token:     cfg.WarpRotateToken,
-					Cooldown:  cfg.WarpRotateCooldown,
-				}), nil
+				opts := warp.ControlOptions{
+					ProxyAddr:   cfg.WarpProxyAddr,
+					RotateURL:   cfg.WarpRotateURL,
+					Token:       cfg.WarpRotateToken,
+					Cooldown:    cfg.WarpRotateCooldown,
+					VerifyTrace: cfg.WarpVerifyTrace,
+				}
+				if cfg.WarpVerifyTrace {
+					opts.OnTraceVerified = func(ip string) {
+						if logger != nil {
+							logger.Info("warp trace verified", "warp", "on", "ip", ip)
+						}
+					}
+				}
+				return warp.NewControlProvider(opts), nil
 			}
+			warnTraceIgnored()
 			return warp.New(cfg.WarpRotateCommand, lookupPublicIP), nil
 		default:
 			return nil, fmt.Errorf("unsupported warp rotate mode %q", cfg.WarpRotateMode)
 		}
 	case config.EgressSourceManual:
+		warnTraceIgnored()
 		return manual.New(cfg.ManualProxyFile), nil
 	default:
 		return nil, fmt.Errorf("unsupported egress source %q", cfg.EgressSource)

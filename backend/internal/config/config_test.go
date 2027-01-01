@@ -20,6 +20,7 @@ var configEnvKeys = []string{
 	"WARP_ROTATE_URL",
 	"WARP_ROTATE_TOKEN",
 	"WARP_ROTATE_COOLDOWN",
+	"WARP_VERIFY_TRACE",
 	"MANUAL_PROXY_FILE",
 	"ROTATION_MAX_ATTEMPTS",
 	"ROTATION_MIN_INTERVAL_MS",
@@ -103,6 +104,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.WarpRotateCooldown != 15*time.Second {
 		t.Errorf("WarpRotateCooldown = %v, want 15s", cfg.WarpRotateCooldown)
+	}
+	if cfg.WarpVerifyTrace {
+		t.Error("WarpVerifyTrace = true, want false")
 	}
 	if cfg.ManualProxyFile != "./data/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q, want %q", cfg.ManualProxyFile, "./data/proxies.txt")
@@ -202,6 +206,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("WARP_ROTATE_URL", "http://127.0.0.1:40002/_rotate")
 	t.Setenv("WARP_ROTATE_TOKEN", "secret-token")
 	t.Setenv("WARP_ROTATE_COOLDOWN", "20")
+	t.Setenv("WARP_VERIFY_TRACE", "true")
 	t.Setenv("MANUAL_PROXY_FILE", "/tmp/proxies.txt")
 	t.Setenv("ROTATION_MAX_ATTEMPTS", "7")
 	t.Setenv("ROTATION_MIN_INTERVAL_MS", "250")
@@ -273,6 +278,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.WarpRotateCooldown != 20*time.Second {
 		t.Errorf("WarpRotateCooldown = %v, want 20s", cfg.WarpRotateCooldown)
+	}
+	if !cfg.WarpVerifyTrace {
+		t.Error("WarpVerifyTrace = false, want true")
 	}
 	if cfg.ManualProxyFile != "/tmp/proxies.txt" {
 		t.Errorf("ManualProxyFile = %q", cfg.ManualProxyFile)
@@ -523,6 +531,7 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "warp rotate cooldown zero", key: "WARP_ROTATE_COOLDOWN", value: "0"},
 		{name: "warp rotate cooldown negative", key: "WARP_ROTATE_COOLDOWN", value: "-5"},
 		{name: "warp rotate cooldown not integer", key: "WARP_ROTATE_COOLDOWN", value: "abc"},
+		{name: "warp verify trace invalid", key: "WARP_VERIFY_TRACE", value: "maybe"},
 		{name: "max attempts zero", key: "ROTATION_MAX_ATTEMPTS", value: "0"},
 		{name: "max attempts negative", key: "ROTATION_MAX_ATTEMPTS", value: "-1"},
 		{name: "min interval negative", key: "ROTATION_MIN_INTERVAL_MS", value: "-1"},

@@ -20,7 +20,10 @@ import (
 const (
 	defaultControlCooldown  = 15 * time.Second
 	defaultControlTimeout   = 60 * time.Second
+	defaultTraceURL         = "https://www.cloudflare.com/cdn-cgi/trace"
+	defaultTraceTimeout     = 10 * time.Second
 	controlResponseMaxBytes = 1 << 20
+	traceResponseMaxBytes   = 1 << 16
 )
 
 var (
@@ -116,23 +119,29 @@ func (p *Provider) Acquire(ctx context.Context) (egress.Lease, error) {
 
 // ControlOptions configures the WARP rotating-proxy control API provider.
 type ControlOptions struct {
-	ProxyAddr  string
-	RotateURL  string
-	Token      string
-	Cooldown   time.Duration
-	HTTPClient *http.Client
+	ProxyAddr       string
+	RotateURL       string
+	Token           string
+	Cooldown        time.Duration
+	HTTPClient      *http.Client
+	VerifyTrace     bool
+	TraceURL        string
+	OnTraceVerified func(ip string)
 }
 
 // WARPControlProvider rotates the WARP exit IP through the wrapper control API.
 type WARPControlProvider struct {
-	proxyAddr string
-	rotateURL string
-	statusURL string
-	healthURL string
-	token     string
-	cooldown  time.Duration
-	client    *http.Client
-	initErr   error
+	proxyAddr       string
+	rotateURL       string
+	statusURL       string
+	healthURL       string
+	traceURL        string
+	token           string
+	cooldown        time.Duration
+	client          *http.Client
+	verifyTrace     bool
+	onTraceVerified func(ip string)
+	initErr         error
 }
 
 type controlStatusResponse struct {
@@ -149,11 +158,17 @@ type controlRotateResponse struct {
 // NewControlProvider creates a WARP control-api provider.
 func NewControlProvider(opts ControlOptions) *WARPControlProvider {
 	p := &WARPControlProvider{
-		proxyAddr: strings.TrimSpace(opts.ProxyAddr),
-		rotateURL: strings.TrimSpace(opts.RotateURL),
-		token:     strings.TrimSpace(opts.Token),
-		cooldown:  opts.Cooldown,
-		client:    opts.HTTPClient,
+		proxyAddr:       strings.TrimSpace(opts.ProxyAddr),
+		rotateURL:       strings.TrimSpace(opts.RotateURL),
+		traceURL:        strings.TrimSpace(opts.TraceURL),
+		token:           strings.TrimSpace(opts.Token),
+		cooldown:        opts.Cooldown,
+		client:          opts.HTTPClient,
+		verifyTrace:     opts.VerifyTrace,
+		onTraceVerified: opts.OnTraceVerified,
+	}
+	if p.traceURL == "" {
+		p.traceURL = defaultTraceURL
 	}
 	if p.cooldown <= 0 {
 		p.cooldown = defaultControlCooldown
@@ -176,6 +191,10 @@ func (p *WARPControlProvider) configure() error {
 	rotateURL, err := url.Parse(p.rotateURL)
 	if err != nil || rotateURL.Host == "" || rotateURL.Hostname() == "" || (rotateURL.Scheme != "http" && rotateURL.Scheme != "https") {
 		return fmt.Errorf("warp: control rotate URL must be a valid http(s) URL, got %q", p.rotateURL)
+	}
+	traceURL, err := url.Parse(p.traceURL)
+	if err != nil || traceURL.Host == "" || traceURL.Hostname() == "" || (traceURL.Scheme != "http" && traceURL.Scheme != "https") {
+		return fmt.Errorf("warp: trace URL must be a valid http(s) URL, got %q", p.traceURL)
 	}
 	origin := rotateURL.Scheme + "://" + rotateURL.Host
 	p.statusURL = origin + "/_status"
@@ -220,12 +239,95 @@ func (p *WARPControlProvider) Acquire(ctx context.Context) (egress.Lease, error)
 	if err != nil {
 		return egress.Lease{}, fmt.Errorf("warp: proxy configuration: %w", err)
 	}
-	return egress.Lease{
-		IP:          afterIP,
-		DialContext: dialer.DialContext,
-		Close:       idempotentClose(dialer.Close),
-		Source:      "warp",
-	}, nil
+	closeFn := idempotentClose(dialer.Close)
+	verifiedIP := afterIP
+	if p.verifyTrace {
+		verifiedIP, err = p.verifyLeaseTrace(ctx, dialer.DialContext, beforeIP)
+		if err != nil {
+			_ = closeFn()
+			return egress.Lease{}, err
+		}
+	}
+	lease := egress.Lease{
+		IP:            afterIP,
+		DialContext:   dialer.DialContext,
+		Close:         closeFn,
+		Source:        "warp",
+		TraceChecked:  p.verifyTrace,
+		TraceVerified: p.verifyTrace,
+	}
+	if p.verifyTrace && p.onTraceVerified != nil {
+		p.onTraceVerified(verifiedIP)
+	}
+	return lease, nil
+}
+
+func (p *WARPControlProvider) verifyLeaseTrace(
+	ctx context.Context,
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	previousIP string,
+) (string, error) {
+	traceCtx, cancel := context.WithTimeout(ctx, defaultTraceTimeout)
+	defer cancel()
+	transport := &http.Transport{
+		DialContext:         dial,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: defaultTraceTimeout,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: defaultTraceTimeout}
+	req, err := http.NewRequestWithContext(traceCtx, http.MethodGet, p.traceURL, nil)
+	if err != nil {
+		return "", p.traceError(fmt.Errorf("build trace request: %w", err))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", p.traceError(fmt.Errorf("trace request: %w", err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, traceResponseMaxBytes))
+	if err != nil {
+		return "", p.traceError(fmt.Errorf("read trace response: %w", err))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", p.traceError(fmt.Errorf("trace returned HTTP %d: %s", resp.StatusCode, summarizeControlBody(body)))
+	}
+	warpOn, ip := parseTraceResponse(string(body))
+	if !warpOn {
+		return "", p.traceError(errors.New("trace missing warp=on"))
+	}
+	if ip == "" {
+		return "", p.traceError(errors.New("trace missing ip"))
+	}
+	if ip == previousIP {
+		return "", p.traceError(fmt.Errorf("trace ip unchanged: %s", ip))
+	}
+	return ip, nil
+}
+
+func (p *WARPControlProvider) traceError(err error) error {
+	return &egress.RetryableError{
+		Err:   fmt.Errorf("warp: %w: %v", egress.ErrTraceVerificationFailed, err),
+		After: p.cooldown,
+	}
+}
+
+func parseTraceResponse(body string) (warpOn bool, ip string) {
+	for _, line := range strings.Split(body, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "warp":
+			if strings.TrimSpace(value) == "on" {
+				warpOn = true
+			}
+		case "ip":
+			ip = strings.TrimSpace(value)
+		}
+	}
+	return warpOn, ip
 }
 
 func (p *WARPControlProvider) status(ctx context.Context) (string, error) {
