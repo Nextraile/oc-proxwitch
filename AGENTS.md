@@ -30,7 +30,7 @@ require violating one, STOP and report the conflict — do not proceed.
    without updating the task list first. Do not modify `api/openapi.yaml`
    without a corresponding task. Do not "fix" a business rule because it
    seems wrong — report it instead.
-- **R14 revised**: probe-first for large bodies is allowed (R20). Standalone health checks are still prohibited. Do not flag R20 as a violation of R14.
+- **R14 exceptions**: probe-first large bodies (R20) and opt-in rotation-time Cloudflare trace (`WARP_VERIFY_TRACE`, Task 34) are allowed; standalone health checks and OpenCode probes remain prohibited. Do not flag these as R14 violations.
 
 ## Where to find things
 

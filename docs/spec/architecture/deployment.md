@@ -90,7 +90,8 @@ performs no account-level fallback (R15). Retries are bounded by R13.
    `EGRESS_SOURCE=manual`.
 3. `WARP_ROTATE_MODE=control-api` with empty `WARP_PROXY_ADDR` keeps host
    `WARP_ROTATE_COMMAND` warp-cli/TUN mode; `WARP_ROTATE_COMMAND` is then
-   required.
+   required. CLI/TUN requires explicit `EGRESS_MODE=tun`; the default
+   `EGRESS_MODE=proxy` fails closed rather than sending direct egress.
 
 `make check-warp` reports host `warp-cli` availability (`where` on Windows,
 `command -v` on Unix) without failing when absent.
@@ -134,6 +135,65 @@ setting.
 - `make warp-status` calls `http://127.0.0.1:${WARP_PROXY_PORT:-40001}/_status`.
 - `make warp-rotate` POSTs `/_rotate` to the same host port, adding
   `Authorization: Bearer` only when `WARP_ROTATE_TOKEN` is set.
+
+## Operational endpoints and behavior
+
+Operational endpoints are mounted on the outer mux outside the OpenAPI
+validator and are not JSON:API resources or `api/openapi.yaml` changes.
+
+- `GET /health/egress` — 200 when a lease is active and the egress provider is
+  healthy, 503 otherwise. JSON: `status` (`ok|degraded`), `active_ip`,
+  `egress_source`, `lease_age_seconds`, `direct_egress`. Provider health uses
+  wrapper-local `/_status` or manual proxy-file/TCP checks only (no OpenCode
+  probe; R14).
+- `GET /health/ready` — 200 when a lease is active, egress is not direct, the
+  provider is healthy, and (`WARP_VERIFY_TRACE=false` default or cached
+  `TraceChecked && TraceVerified`). 503 otherwise. JSON: `status`, `tunnel`,
+  `direct_egress`, `egress_source`. Reads cached trace fields only and never
+  calls Cloudflare or OpenCode.
+- `GET /usage` — 200 operational token usage JSON (`window_seconds`,
+  `generated_at`, `today`, `by_model`, `recent` with `tokens_per_second`).
+  Best-effort usage from non-stream and stream responses; missing usage is
+  debug-logged, never a request failure. Prometheus counters/histograms are at
+  `/metrics`.
+
+### Task 30–38 operational behavior
+
+- **Stream safety (T30):** an active SSE stream delays triggered rotations up
+  to `ROTATION_WAIT_MAX_MS`; timeout aborts without burn/event. A mid-stream
+  failure releases the stream before burn and rotation.
+- **Fail-closed egress (T31):** `EGRESS_MODE=proxy` with no lease dialer
+  returns 502 `no outbound proxy configured; refusing direct egress`, no burn,
+  and logs `endpoint`/`lease_source`. `EGRESS_MODE=tun` is explicit for CLI/TUN.
+- **Trace verification (T34):** `WARP_VERIFY_TRACE=true` checks Cloudflare
+  `cdn-cgi/trace` through the new lease (`warp=on`, IP changed). Failure is a
+  retryable rotation error (R13), not a burn, and records no verified trace.
+- **Failure cooldown (T35/R22):** configurable with
+  `ROTATE_ON_FAILURE_COOLDOWN` (default `300`); manual/reactive triggers during
+  cooldown map to 409 `rotation_conflict` and burn nothing.
+- **Model discovery (T36):** worker polls `MODEL_DISCOVERY_URL` (default
+  `OPENCODE_MODELS_URL`) every `MODEL_DISCOVERY_INTERVAL_SECONDS` through lease
+  routing; proxy mode with nil dialer skips with warning and never fetches
+  directly. Cache rows live in `model_catalog`; `/v1/models` falls back to
+  upstream pass-through when disabled, empty, or fetch fails.
+- **Diagnostics/usage panels (T33/T37):** dashboard polls `/health/egress` and
+  `/health/ready` every 5s and refreshes on SSE `ip.activated`; host IP comes
+  from `window.location.hostname`, egress IP from `/health/egress.active_ip`.
+  Usage panel polls `/usage` every 5s. 503 renders degraded state quietly.
+- **Experimental recycle (T38):** `AUTO_RECYCLE_ENABLED=false` by default.
+  When enabled, after `AUTO_RECYCLE_THRESHOLD` successful rotations and while
+  idle (no streams/in-flight/rotation), the backend writes
+  `.recycle_requested` beside `ROTATOR_DB_PATH` (`backend/data/` under `make
+  dev-backend`/direct `go run`, `/app/data/` in Compose) and exits cleanly;
+  `AUTO_RECYCLE_COMMAND`, if set, runs first. The standard image has no Docker
+  CLI/socket, so in-container Compose commands are not expected to work;
+  `make recycle-check` resolves the local flag path from `backend/` using
+  `${ROTATOR_DB_PATH:-./data/rotator.db}`, or checks/removes
+  `/app/data/.recycle_requested` in Compose (`docker compose exec -T backend
+  sh -c 'test -f /app/data/.recycle_requested'`, or `docker compose run --rm
+  --no-deps --entrypoint sh backend -c ...` when exited) and restarts/starts
+  the backend. Machine-id regeneration by the wrapper image and the whole
+  mechanism are experimental/unverified; keep it disabled.
 
 ## Logging
 

@@ -34,3 +34,6 @@ Request bodies are buffered for retry only up to `GATEWAY_MAX_RETRY_BODY_BYTES` 
 - Body below `GATEWAY_PROBE_THRESHOLD_BYTES`: no probe; buffered retry via R19.
 - Body at or above `GATEWAY_PROBE_THRESHOLD_BYTES` and at or below `GATEWAY_MAX_RETRY_BODY_BYTES`: probe-first (R20) plus buffered retry.
 - Body above `GATEWAY_MAX_RETRY_BODY_BYTES`: probe-first still applies. If the probe passes and the body fails, there is no retry: the IP is burned, rotation is triggered, and the client receives `503` with `retry-after`. Because the oversized body cannot be replayed, a body timeout burns immediately without same-IP R16 retries; a probe timeout for the same request is still retried under R20.
+
+**R22. Failure cooldown.**
+After a rotation fails (max attempts exhausted), no new rotation may be triggered for `ROTATE_ON_FAILURE_COOLDOWN` seconds. Requests during this window are served with the current lease if available, or return `503` if not.
