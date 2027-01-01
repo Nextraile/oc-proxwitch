@@ -84,6 +84,7 @@ type Config struct {
 	WarpRotateURL      string
 	WarpRotateToken    string
 	WarpRotateCooldown time.Duration
+	WarpVerifyTrace    bool
 	ManualProxyFile    string
 
 	RotationMaxAttempts int
@@ -130,6 +131,7 @@ const (
 	defaultWarpProxyPort         = "40001"
 	defaultWarpRotateURL         = "http://warp-rotating-proxy:40001/_rotate"
 	defaultWarpRotateCooldown    = "15"
+	defaultWarpVerifyTrace       = "false"
 	defaultManualProxyFile       = "./data/proxies.txt"
 	defaultRotationMaxAttempts   = "5"
 	defaultRotationMinIntervalMS = "3000"
@@ -192,6 +194,10 @@ func Load() (Config, error) {
 	}
 	if !cfg.EgressMode.Valid() {
 		return Config{}, fmt.Errorf("EGRESS_MODE must be proxy or tun, got %q", cfg.EgressMode)
+	}
+	cfg.WarpVerifyTrace, err = boolFromEnv("WARP_VERIFY_TRACE", defaultWarpVerifyTrace)
+	if err != nil {
+		return Config{}, err
 	}
 
 	cfg.RotationMaxAttempts, err = positiveIntFromEnv("ROTATION_MAX_ATTEMPTS", defaultRotationMaxAttempts)
