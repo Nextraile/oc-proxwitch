@@ -136,6 +136,9 @@ func (h *RotationHandler) Create(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, rotation.ErrStreamWaitTimeout):
 			writeError(w, http.StatusConflict, "rotation_conflict", "Rotation in progress",
 				"Rotation timed out waiting for active streams to finish.", nil, nil)
+		case errors.Is(err, rotation.ErrFailureCooldown):
+			writeError(w, http.StatusConflict, "rotation_conflict", "Rotation in progress",
+				"Rotation is in failure cooldown; try again later.", nil, nil)
 		case errors.Is(err, domain.ErrNoteTooLong):
 			writeParamError(w, &paramError{parameter: "data.attributes.note", detail: err.Error()})
 		case errors.Is(err, domain.ErrInvalidTrigger):

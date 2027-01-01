@@ -15,13 +15,19 @@ import (
 	"rotator/backend/internal/observability"
 )
 
-const DefaultRotationWaitMax = 15 * time.Second
+const (
+	DefaultRotationWaitMax = 15 * time.Second
+	DefaultFailureCooldown = 300 * time.Second
+)
 
 // ErrNoLease is returned when no active egress lease is available.
 var ErrNoLease = errors.New("rotation: no active lease")
 
 // ErrStreamWaitTimeout is returned when rotation waits too long for active streams to finish.
 var ErrStreamWaitTimeout = errors.New("rotation: timed out waiting for active streams")
+
+// ErrFailureCooldown is returned when a rotation is requested during failure cooldown (R22).
+var ErrFailureCooldown = errors.New("rotation: failure cooldown active")
 
 // Burner records a burned IP synchronously.
 type Burner interface {
@@ -42,6 +48,7 @@ type EngineOptions struct {
 	Now             func() time.Time
 	Events          observability.EventBus
 	RotationWaitMax time.Duration
+	FailureCooldown time.Duration
 }
 
 // Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
@@ -52,11 +59,13 @@ type Engine struct {
 	events          observability.EventBus
 	burner          Burner
 	rotationWaitMax time.Duration
+	failureCooldown time.Duration
 
-	mu           sync.Mutex
-	active       *job
-	currentLease egress.Lease
-	hasLease     bool
+	mu              sync.Mutex
+	active          *job
+	currentLease    egress.Lease
+	hasLease        bool
+	lastFailureTime time.Time
 
 	streamMu      sync.Mutex
 	activeStreams atomic.Int32
@@ -85,6 +94,10 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	if waitMax <= 0 {
 		waitMax = DefaultRotationWaitMax
 	}
+	failureCooldown := opts.FailureCooldown
+	if failureCooldown <= 0 {
+		failureCooldown = DefaultFailureCooldown
+	}
 	streamIdle := make(chan struct{})
 	close(streamIdle)
 	engine := &Engine{
@@ -94,6 +107,7 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 		events:          opts.Events,
 		burner:          opts.Burner,
 		rotationWaitMax: waitMax,
+		failureCooldown: failureCooldown,
 		streamIdle:      streamIdle,
 	}
 	if opts.ActiveIP != nil {
@@ -125,6 +139,9 @@ func (e *Engine) triggerWithOptions(ctx context.Context, opts TriggerOptions, wa
 	}
 	if utf8.RuneCountInString(opts.Note) > 500 {
 		return domain.Rotation{}, domain.ErrNoteTooLong
+	}
+	if e.failureCooldownActive() {
+		return domain.Rotation{}, ErrFailureCooldown
 	}
 
 	e.mu.Lock()
@@ -195,6 +212,16 @@ func (e *Engine) StreamFinished() {
 // ActiveStreams returns the number of active SSE streams.
 func (e *Engine) ActiveStreams() int32 {
 	return e.activeStreams.Load()
+}
+
+func (e *Engine) failureCooldownActive() bool {
+	e.mu.Lock()
+	lastFailure := e.lastFailureTime
+	e.mu.Unlock()
+	if lastFailure.IsZero() {
+		return false
+	}
+	return e.now().UTC().Sub(lastFailure) < e.failureCooldown
 }
 
 func (e *Engine) waitForActiveStreams(ctx context.Context) error {
@@ -285,6 +312,9 @@ func (e *Engine) WaitForLease(ctx context.Context, timeout time.Duration) (egres
 func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domain.BurnReason) error {
 	if e.burner == nil {
 		return fmt.Errorf("rotation: burner is required")
+	}
+	if e.failureCooldownActive() {
+		return ErrFailureCooldown
 	}
 	if err := e.waitForActiveStreams(ctx); err != nil {
 		return err
@@ -384,6 +414,7 @@ func (e *Engine) run(ctx context.Context, j *job) {
 		rot.ActiveIPAfter = cloneIP(&candidateIP)
 		if err := e.store.Update(ctx, rot); err == nil {
 			e.mu.Lock()
+			e.lastFailureTime = time.Time{}
 			oldLease := e.currentLease
 			hadOldLease := e.hasLease
 			e.currentLease = candidate
@@ -394,6 +425,9 @@ func (e *Engine) run(ctx context.Context, j *job) {
 			}
 		} else {
 			_ = closeLease(candidate)
+			e.mu.Lock()
+			e.lastFailureTime = time.Time{}
+			e.mu.Unlock()
 		}
 		e.publish(observability.NewRotationSucceededEvent(rot.ID, string(candidateIP), attempts))
 		e.publish(observability.NewIPActivatedEvent(string(candidateIP)))
@@ -405,6 +439,9 @@ func (e *Engine) run(ctx context.Context, j *job) {
 		rot.Status = domain.RotationStatusFailed
 		rot.Error = &domain.RotationError{Code: code, Message: searchErr.Error()}
 		_ = e.store.Update(ctx, rot)
+		e.mu.Lock()
+		e.lastFailureTime = now
+		e.mu.Unlock()
 		reason := searchErr.Error()
 		if reason == "" {
 			reason = string(code)

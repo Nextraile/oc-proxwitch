@@ -134,6 +134,7 @@ func run() error {
 		Events:          eventBus,
 		Burner:          registry,
 		RotationWaitMax: cfg.RotationWaitMax,
+		FailureCooldown: cfg.FailureCooldown,
 	})
 	if err != nil {
 		return err
