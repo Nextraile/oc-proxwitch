@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -376,6 +379,67 @@ func TestNonTimeoutErrorsDoNotRetrySameIP_R16_R19(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGatewayLogsUpstreamErrorOncePerCandidate(t *testing.T) {
+	const upstreamErrText = "tls: server selected unsupported group"
+	const secretBody = `{"model":"big-pickle","messages":[{"role":"user","content":"secret-body-marker"}]}`
+	var logs bytes.Buffer
+	opts := timeoutTestOptions(1 << 20)
+	opts.MaxRetries = 2
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	errLease := func(ip string, calls *int32) rotation.Lease {
+		return rotation.Lease{
+			IP: ip,
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				atomic.AddInt32(calls, 1)
+				return nil, errors.New(upstreamErrText)
+			},
+		}
+	}
+	var callsA, callsB int32
+	engine := newScriptedEngine(
+		errLease("203.0.113.11", &callsA),
+		errLease("203.0.113.12", &callsB),
+	)
+	gw, err := New(engine, opts)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	res := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(secretBody))
+	req.Header.Set("Authorization", "Bearer secret-token-marker")
+	gw.ServeHTTP(res, req)
+
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", res.Code)
+	}
+	text := logs.String()
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("log lines = %d, want one per failed candidate (2):\n%s", len(lines), text)
+	}
+	for i, wantIP := range []string{"203.0.113.11", "203.0.113.12"} {
+		line := lines[i]
+		for _, want := range []string{
+			"gateway upstream attempt failed",
+			"ip=" + wantIP,
+			"family=chat",
+			"reason=tls_failed",
+			upstreamErrText,
+		} {
+			if !strings.Contains(line, want) {
+				t.Fatalf("log line %d = %q, want substring %q", i, line, want)
+			}
+		}
+	}
+	for _, sensitive := range []string{"secret-token-marker", "secret-body-marker", "Authorization"} {
+		if strings.Contains(text, sensitive) {
+			t.Fatalf("logs contain sensitive field %q:\n%s", sensitive, text)
+		}
+	}
 }
 
 func TestProbeTimeoutRetriedSameIP_R16_R20(t *testing.T) {

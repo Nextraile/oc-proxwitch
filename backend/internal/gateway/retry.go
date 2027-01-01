@@ -23,6 +23,19 @@ func (g *Gateway) burnAndRotate(ctx context.Context, ip string, reason domain.Bu
 	}
 }
 
+func (g *Gateway) logAttemptError(ctx context.Context, lease rotation.Lease, plan *RequestPlan, reason domain.BurnReason, err error) {
+	if err == nil {
+		return
+	}
+	g.logger.WarnContext(ctx, "gateway upstream attempt failed",
+		"ip", lease.IP,
+		"family", plan.Family,
+		"profile", plan.ProfileName,
+		"reason", reason,
+		"error", err.Error(),
+	)
+}
+
 func (g *Gateway) waitForLease(ctx context.Context) (rotation.Lease, error) {
 	lease, err := g.engine.WaitForLease(ctx, g.opts.RotationWaitMax)
 	if err == nil {
@@ -128,6 +141,7 @@ func (g *Gateway) handle(
 				if err != nil {
 					g.metrics.IncGatewayProbe(probeOutcomeForError(err))
 					reason := classifyGatewayError(err)
+					g.logAttemptError(ctx, lease, plan, reason, err)
 					if !g.registerAttemptFailure(ctx, w, lease, reason, body, &attempts, true) {
 						return
 					}
@@ -178,6 +192,7 @@ func (g *Gateway) handle(
 		}
 		if bodyErr != nil {
 			reason := classifyGatewayError(bodyErr)
+			g.logAttemptError(ctx, lease, plan, reason, bodyErr)
 			if !g.registerAttemptFailure(ctx, w, lease, reason, body, &attempts, false) {
 				return
 			}
@@ -203,7 +218,7 @@ func (g *Gateway) handle(
 				started, streamErr := func() (bool, error) {
 					defer cancel()
 					defer func() { _ = resp.Body.Close() }()
-					return g.streamResponse(ctx, w, resp, lease)
+					return g.streamResponse(ctx, w, resp, lease, plan)
 				}()
 				if !started {
 					if errors.Is(streamErr, io.EOF) {
@@ -211,6 +226,7 @@ func (g *Gateway) handle(
 						return
 					}
 					reason := classifyGatewayError(streamErr)
+					g.logAttemptError(ctx, lease, plan, reason, streamErr)
 					if !g.registerAttemptFailure(ctx, w, lease, reason, body, &attempts, false) {
 						return
 					}
@@ -226,6 +242,7 @@ func (g *Gateway) handle(
 			cancel()
 			if readErr != nil {
 				reason := classifyGatewayError(readErr)
+				g.logAttemptError(ctx, lease, plan, reason, readErr)
 				if !g.registerAttemptFailure(ctx, w, lease, reason, body, &attempts, false) {
 					return
 				}
