@@ -1,9 +1,8 @@
 # IP Rotator
 
 Local IP rotation service and dashboard for OpenCode free tier. The backend
-tracks egress IPs, rotates through Cloudflare WARP or a manual proxy list after
-quota/failure signals, and keeps a TTL-based burn list so exhausted IPs are not
-reused until their quota resets.
+tracks egress IPs, rotates through a WARP wrapper or manual proxy list after
+quota/failure signals, and keeps a TTL-based burn list until quota resets.
 
 ## Features
 
@@ -20,7 +19,7 @@ reused until their quota resets.
 - Go 1.22+; Node.js 20+ and npm; `make`
 - Optional: Docker and Docker Compose
 - A real egress source: a real proxy (never TEST-NET/documentation ranges) or a
-  reachable WARP sidecar / host `warp-cli`. Verify a proxy first with
+  reachable WARP wrapper / host `warp-cli`. Verify a proxy first with
   `curl -x <proxy> https://api.ipify.org`.
 
 ### Local development
@@ -64,25 +63,26 @@ prerequisites, result interpretation, live tests, and the checklist.
 From the repo root, pass `--env-file .env` when `.env` exists (omit it otherwise):
 
 ```bash
-# Default: manual proxy fallback (no WARP sidecar)
+# Default: manual proxy fallback (no WARP wrapper container)
 docker compose --env-file .env -f docker/docker-compose.yml up --build
 
-# Optional WARP sidecar profile
-docker compose --env-file .env -f docker/docker-compose.yml --profile warp up --build
+# Optional rotating WARP wrapper profile (build local image first)
+make warp-build
+docker compose --env-file .env -f docker/docker-compose.yml --profile warp up
 ```
 
 - Dashboard: <http://localhost:5173>; backend health: <http://localhost:8787/health>
 
-The optional `warp` service is enabled only by `--profile warp` and requires
-`/dev/net/tun` plus the Compose capabilities/sysctls. On Windows 11 use Docker
-Desktop with the WSL2 backend so `/dev/net/tun` exists. The entrypoint checks
-WARP reachability and falls back WARP → manual proxy → clear error. A static
-WARP sidecar provides one exit IP until burned; restart it manually for a new
-IP (no periodic rotation). Compose mounts repo-root `data/` at
-`/app/manual-data` (`MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`) and
-`logs/` at `/app/logs`; flat logs are
-`logs/backend/{api,gateway,rotation}.log` and `logs/frontend.log` (ignored by
-git except `.gitkeep`). Stop with `docker compose -f docker/docker-compose.yml down`.
+`warp-rotating-proxy` runs with `--profile warp` from local image
+`opencode-proxwitch/warp-rotating-proxy:v0.2.5` (`pull_policy: never`), publishing
+`127.0.0.1:${WARP_PROXY_PORT:-40001}` to fixed port 40001 and needing
+`/dev/net/tun` plus `NET_ADMIN` (Windows 11: Docker Desktop WSL2). `make
+warp-status`/`warp-rotate` call host port. Entrypoint checks wrapper health, else
+falls back WARP → manual proxy → clear error. `WARP_ROTATE_MODE=static` fails fast
+after one lease instead of rotating (R11). Compose mounts repo-root `data/` at
+`/app/manual-data` (`MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`) and `logs/`
+at `/app/logs`; flat logs are `logs/backend/{api,gateway,rotation}.log` and
+`logs/frontend.log` (ignored except `.gitkeep`). Stop with `docker compose down`.
 
 ## Development commands
 
@@ -98,6 +98,9 @@ git except `.gitkeep`). Stop with `docker compose -f docker/docker-compose.yml d
 | `make generate` | Regenerate backend API types and frontend schema |
 | `make check-docs` | Check docs links, limits, and env coverage (requires `lychee`) |
 | `make check-warp` | Report host `warp-cli` availability without failing |
+| `make warp-build` | Clone pinned wrapper tag, verify SHA, build local image |
+| `make warp-status` | Call wrapper `/_status` on host `WARP_PROXY_PORT` |
+| `make warp-rotate` | POST wrapper `/_rotate` (optional bearer token) |
 
 Optional frontend E2E: `cd frontend && npx playwright test` (Playwright Chromium required; see Troubleshooting). `make check-docs` also requires every `.env.example` key to be documented in this README.
 
@@ -112,8 +115,12 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error` |
 | `LOG_DIR` | `./logs` | Flat log root; writes `<LOG_DIR>/backend/{api,gateway,rotation}.log` |
 | `EGRESS_SOURCE` | `warp` | Egress provider: `warp` or `manual`; Compose entrypoint auto-selects |
-| `WARP_PROXY_ADDR` | `socks5://warp:1080` | Static WARP sidecar proxy URL; empty uses `WARP_ROTATE_COMMAND` |
-| `WARP_SOCKS_PORT` | `1080` | Host loopback SOCKS5 port for optional `warp` Compose profile |
+| `WARP_PROXY_ADDR` | `http://warp-rotating-proxy:40001` | Wrapper HTTP proxy URL; empty selects `WARP_ROTATE_COMMAND`; legacy `socks5://warp:1080` rejected in control-api |
+| `WARP_PROXY_PORT` | `40001` | Host loopback port for wrapper profile; container fixed 40001 |
+| `WARP_ROTATE_URL` | `http://warp-rotating-proxy:40001/_rotate` | Wrapper rotate endpoint; `/_status` and `/health` derived from origin |
+| `WARP_ROTATE_MODE` | `control-api` | `control-api` (wrapper) or `static` (single-IP, fails fast, no rotation) |
+| `WARP_ROTATE_COOLDOWN` | `15` | Shared rotation cooldown seconds; backend backs off on cooldown/unchanged IP (R13) |
+| `WARP_ROTATE_TOKEN` | (empty) | Optional bearer token for wrapper/backend rotate requests |
 | `WARP_ROTATE_COMMAND` | `warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect` | Host WARP CLI/TUN rotation command; required only when `WARP_PROXY_ADDR` is empty |
 | `MANUAL_PROXY_FILE` | `./data/proxies.txt` | Proxy list, one `http://host:port` or `socks5://host:port` per line; Compose uses `/app/manual-data/proxies.txt` |
 | `ROTATION_MAX_ATTEMPTS` | `5` | Maximum candidate search attempts (R13) |
@@ -136,7 +143,7 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `OPENCODE_API_KEY` | `public` | Value for upstream `Authorization: Bearer` header |
 | `OPENCODE_CLIENT_VERSION` | `2.6.7` | Pinned client version upstream (D2); env wins over request headers |
 | `OPENCODE_DEFAULT_MODEL` | `big-pickle` | Probe fallback model only (D5, R20); client bodies not rewritten |
-| `OPENCODE_LIVE_PROXY` | (empty) | Optional `socks5://host:port` proxy for `-tags live` tests |
+| `OPENCODE_LIVE_PROXY` | (empty) | Optional `http://host:port` wrapper proxy or `socks5://host:port` for `-tags live` tests |
 | `GATEWAY_MAX_RETRIES` | `7` | Candidate attempts per request (R19); timeout retries bounded by `TIMEOUT_RETRY_MAX` |
 | `GATEWAY_PROBE_THRESHOLD_BYTES` | `102400` | Body size at or above which a probe runs first (R20) |
 | `GATEWAY_PROBE_MAX_TOKENS` | `1` | `max_tokens` sent in probe requests (R20) |
@@ -178,7 +185,7 @@ The Go backend exposes JSON:API/SSE, rotation, burn-list pool, WARP/manual egres
 
 **Docker unhealthy:** run from repo root with `--env-file .env` when `.env` exists, check `docker info`, `docker compose logs -f`, and port conflicts. Data persists in `rotator-data`.
 
-**`warp-cli` missing or rotation fails:** put `warp-cli` on `PATH` with a valid `WARP_ROTATE_COMMAND`, or use the manual proxy file fallback.
+**`warp-cli` missing or rotation fails:** run `make warp-build` and use `--profile warp`, put `warp-cli` on `PATH` with `WARP_ROTATE_COMMAND`, or use the manual proxy fallback.
 
 **Playwright cannot launch Chromium on Linux/WSL:** run `cd frontend && npx playwright install chromium`; if shared libraries are missing, `npx playwright install-deps chromium` (sudo; packages such as `libnspr4`, `libnss3`, `libasound2`/`libasound2t64`).
 
