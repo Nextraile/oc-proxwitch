@@ -2,6 +2,7 @@ package rotation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -111,6 +112,7 @@ func (s *Searcher) Search(ctx context.Context, activeIP domain.IP) (egress.Lease
 
 // SearchWithObserver runs Search and reports every candidate evaluation.
 func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, observe AttemptObserver) (egress.Lease, int, error) {
+	var lastRetry error
 	for attempt := 1; attempt <= s.maxAttempts; attempt++ {
 		if err := s.waitForEgress(ctx); err != nil {
 			return egress.Lease{}, attempt - 1, err
@@ -118,6 +120,16 @@ func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, o
 
 		lease, err := s.egress.Acquire(ctx)
 		if err != nil {
+			var retryable *egress.RetryableError
+			if errors.As(err, &retryable) {
+				lastRetry = err
+				if attempt < s.maxAttempts && retryable.After > 0 {
+					if sleepErr := s.sleep(ctx, retryable.After); sleepErr != nil {
+						return egress.Lease{}, attempt, sleepErr
+					}
+				}
+				continue
+			}
 			return egress.Lease{}, attempt, fmt.Errorf("%w: %w", domain.ErrEgressSourceFailed, err)
 		}
 		candidate := domain.IP(strings.TrimSpace(lease.IP))
@@ -143,6 +155,9 @@ func (s *Searcher) SearchWithObserver(ctx context.Context, activeIP domain.IP, o
 		if observe != nil {
 			observe(Attempt{Attempt: attempt, Candidate: candidate, Outcome: AttemptOutcomeBurned})
 		}
+	}
+	if lastRetry != nil {
+		return egress.Lease{}, s.maxAttempts, fmt.Errorf("%w after %d attempts: %w", domain.ErrNoValidCandidate, s.maxAttempts, lastRetry)
 	}
 	return egress.Lease{}, s.maxAttempts, fmt.Errorf("%w after %d attempts", domain.ErrNoValidCandidate, s.maxAttempts)
 }
