@@ -735,3 +735,161 @@ func TestControlProviderRejectsInvalidOptions(t *testing.T) {
 		})
 	}
 }
+
+func newTimeoutControlProvider(server *httptest.Server, timeout, cooldown time.Duration) *WARPControlProvider {
+	return NewControlProvider(ControlOptions{
+		ProxyAddr:  "http://127.0.0.1:40001",
+		RotateURL:  server.URL + "/_rotate",
+		Cooldown:   cooldown,
+		HTTPClient: &http.Client{Timeout: timeout},
+	})
+}
+
+func hangUntilRequestContextDone(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestControlProviderDefaultHTTPTimeout(t *testing.T) {
+	provider := NewControlProvider(ControlOptions{
+		ProxyAddr: "http://127.0.0.1:40001",
+		RotateURL: "http://127.0.0.1:40001/_rotate",
+	})
+	if provider.client == nil {
+		t.Fatal("provider.client = nil, want default client")
+	}
+	if provider.client.Timeout != 60*time.Second {
+		t.Fatalf("default control client timeout = %v, want 60s", provider.client.Timeout)
+	}
+}
+
+func TestControlProviderStatusTimeoutRetryable_R13(t *testing.T) {
+	started := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		hangUntilRequestContextDone(r)
+	}))
+	t.Cleanup(server.Close)
+	provider := newTimeoutControlProvider(server, 25*time.Millisecond, 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want retryable control status timeout")
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if retryable.After != 15*time.Second {
+		t.Fatalf("RetryAfter = %v, want 15s", retryable.After)
+	}
+	if !strings.Contains(err.Error(), "control status request") {
+		t.Fatalf("Acquire() error = %q, want control status request context", err.Error())
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("slow status handler was not called")
+	}
+}
+
+func TestControlProviderRotateTimeoutRetryable_R13(t *testing.T) {
+	var mu sync.Mutex
+	statusCalls, rotateCalls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_status":
+			mu.Lock()
+			statusCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(wrapperStatusJSON(true, false, "198.51.100.10")))
+		case r.Method == http.MethodPost && r.URL.Path == "/_rotate":
+			mu.Lock()
+			rotateCalls++
+			mu.Unlock()
+			hangUntilRequestContextDone(r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	provider := newTimeoutControlProvider(server, 25*time.Millisecond, 15*time.Second)
+
+	lease, err := provider.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("Acquire() error = nil, want retryable control rotate timeout")
+	}
+	var retryable *egress.RetryableError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("Acquire() error = %T %v, want *egress.RetryableError", err, err)
+	}
+	if retryable.After != 15*time.Second {
+		t.Fatalf("RetryAfter = %v, want 15s", retryable.After)
+	}
+	if !strings.Contains(err.Error(), "control rotate request") {
+		t.Fatalf("Acquire() error = %q, want control rotate request context", err.Error())
+	}
+	if lease.IP != "" || lease.DialContext != nil || lease.Close != nil {
+		t.Fatalf("Acquire() lease = %+v, want zero lease", lease)
+	}
+	mu.Lock()
+	gotStatusCalls, gotRotateCalls := statusCalls, rotateCalls
+	mu.Unlock()
+	if gotStatusCalls != 1 || gotRotateCalls != 1 {
+		t.Fatalf("control calls status=%d rotate=%d, want 1 and 1 (no post-timeout status)", gotStatusCalls, gotRotateCalls)
+	}
+}
+
+func TestControlProviderParentContextCancellationNotRetryable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hangUntilRequestContextDone(r)
+	}))
+	t.Cleanup(server.Close)
+	provider := newTimeoutControlProvider(server, time.Second, 15*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "status",
+			call: func() error {
+				_, err := provider.status(ctx)
+				return err
+			},
+		},
+		{
+			name: "rotate",
+			call: func() error {
+				return provider.rotate(ctx)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil {
+				t.Fatal("error = nil, want parent context cancellation error")
+			}
+			var retryable *egress.RetryableError
+			if errors.As(err, &retryable) {
+				t.Fatalf("error = %T %v, want non-retryable parent context cancellation", err, err)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want wrapped context.Canceled", err)
+			}
+		})
+	}
+}

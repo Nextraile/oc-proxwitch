@@ -19,6 +19,7 @@ import (
 
 const (
 	defaultControlCooldown  = 15 * time.Second
+	defaultControlTimeout   = 60 * time.Second
 	controlResponseMaxBytes = 1 << 20
 )
 
@@ -157,7 +158,7 @@ func NewControlProvider(opts ControlOptions) *WARPControlProvider {
 		p.cooldown = defaultControlCooldown
 	}
 	if p.client == nil {
-		p.client = &http.Client{Timeout: 10 * time.Second}
+		p.client = &http.Client{Timeout: defaultControlTimeout}
 	}
 	p.initErr = p.configure()
 	return p
@@ -232,12 +233,12 @@ func (p *WARPControlProvider) status(ctx context.Context) (string, error) {
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("warp: control status request: %w", err)
+		return "", p.wrapControlError(ctx, "control status request", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, controlResponseMaxBytes))
 	if err != nil {
-		return "", fmt.Errorf("warp: read control status response: %w", err)
+		return "", p.wrapControlError(ctx, "read control status response", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("warp: control status returned HTTP %d: %s", resp.StatusCode, summarizeControlBody(body))
@@ -266,12 +267,12 @@ func (p *WARPControlProvider) rotate(ctx context.Context) error {
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("warp: control rotate request: %w", err)
+		return p.wrapControlError(ctx, "control rotate request", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, controlResponseMaxBytes))
 	if err != nil {
-		return fmt.Errorf("warp: read control rotate response: %w", err)
+		return p.wrapControlError(ctx, "read control rotate response", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return fmt.Errorf("warp: control rotate unauthorized (HTTP 401): configure WARP_ROTATE_TOKEN to match the wrapper token")
@@ -288,6 +289,18 @@ func (p *WARPControlProvider) rotate(ctx context.Context) error {
 		return fmt.Errorf("warp: decode control rotate response (HTTP %d): %w: %s", resp.StatusCode, decodeErr, summarizeControlBody(body))
 	}
 	return fmt.Errorf("warp: control rotate failed (HTTP %d, ok=%t): %s", resp.StatusCode, payload.OK, summarizeControlBody(body))
+}
+
+func (p *WARPControlProvider) wrapControlError(ctx context.Context, action string, err error) error {
+	wrapped := fmt.Errorf("warp: %s: %w", action, err)
+	if ctx.Err() != nil {
+		return wrapped
+	}
+	var netErr net.Error
+	if (errors.As(err, &netErr) && netErr.Timeout()) || errors.Is(err, context.DeadlineExceeded) {
+		return &egress.RetryableError{Err: wrapped, After: p.cooldown}
+	}
+	return wrapped
 }
 
 func summarizeControlBody(body []byte) string {
