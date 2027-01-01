@@ -26,9 +26,12 @@ See [Live verification](#live-verification) for the `-tags live` procedure and r
 | `/v1/chat/completions` | `POST` | `{OPENCODE_UPSTREAM_URL}/chat/completions` |
 | `/v1/responses` | `POST` | `{OPENCODE_UPSTREAM_URL}/responses` |
 | `/v1/messages` | `POST` | `OPENCODE_ANTHROPIC_URL` (Anthropic URL, not derived from the OpenAI base) |
-| `/v1/models` | `GET` | Proxied `OPENCODE_MODELS_URL`; no local catalog, no discovery worker |
+| `/v1/models` | `GET` | Discovery cache when enabled/populated; otherwise proxied `OPENCODE_MODELS_URL` pass-through |
+| `/v1/models/{id}` | `GET` | Cache lookup when enabled; cache miss falls through to proxied models URL suffix |
 | `/health`, `/status` | `GET` | Local liveness/status |
-| `/health/egress` | `GET` | Local readiness check; `503` when egress is the direct host path |
+| `/health/egress` | `GET` | Local operational JSON: 200 iff active lease and healthy provider; 503 otherwise |
+| `/health/ready` | `GET` | Local operational JSON: 200 iff active lease, non-direct egress, healthy provider, and trace requirement satisfied; 503 otherwise |
+| `/usage` | `GET` | Local operational token usage JSON outside OpenAPI |
 | `/metrics` | `GET` | Local metrics (JSON or Prometheus by `Accept`) |
 | `/dashboard`, `/dashboard/stats` | `GET` | Local dashboard/JSON |
 
@@ -38,9 +41,9 @@ Request bodies are capped at `MAX_BODY_BYTES = 2_000_000`; larger bodies return 
 
 ### Model List
 
-- `/v1/models` proxies `GET OPENCODE_MODELS_URL` with the gateway auth and upstream headers; there is no local discovered-model catalog and no discovery worker.
-- The model list response is returned as received from the proxied endpoint; the gateway does not apply a default-model fallback.
-- If dynamic or locally filtered model lists are required, add model discovery in a separate task.
+- Discovery worker (Task 36): when `MODEL_DISCOVERY_ENABLED=true` (default), a periodic worker (`MODEL_DISCOVERY_INTERVAL_SECONDS`, default `300`) fetches `MODEL_DISCOVERY_URL` (default `OPENCODE_MODELS_URL`) with no auth/token headers and stores rows in `model_catalog` (`backend/migrations/0003_model_catalog.sql`). Discovery fetch uses lease routing: nil dialer is allowed only with `EGRESS_MODE=tun`; in proxy mode a nil dialer skips with a warning and never fetches directly. No lease or fetch failure logs a warning and is never cached.
+- Cache serving: unseen rows from a successful fetch are marked `discovered_at=0` (not deleted); only `discovered_at>0` rows are served. With an enabled populated cache, `/v1/models` returns OpenAI-compatible `{"object":"list","data":[{"id","object":"model","created","owned_by"}]}` with metadata fallbacks. Empty cache/fetch error falls back to upstream pass-through; `/v1/models/{id}` cache miss falls through to upstream pass-through; disabled means existing pass-through.
+- Discovery is a suggestion catalog; upstream remains the authority for model acceptance. The upstream model list is not transformed when discovery is disabled and no default-model fallback is applied.
 
 ## Upstream Header Contract
 
@@ -147,6 +150,10 @@ The Go implementation uses `bogdanfinn/tls-client` with custom profiles built fr
 - A stream lease with TTL `STREAM_TIMEOUT + 60` is acquired before peeking and renewed every 30s while streaming; it is released when the stream ends.
 - Retry/refresh behavior defined here is limited compared with the project's rules: one `429` quota rotation retry and one `426` version-bump retry; upstream error statuses are mapped through `upstream_status_response` with safe diagnostic headers.
 
+## Trace verification (R14 exception)
+
+The narrow opt-in exception to R14 applies only when `WARP_VERIFY_TRACE=true` on the control-api wrapper path. After a wrapper rotation, the provider may GET `https://www.cloudflare.com/cdn-cgi/trace` through the new lease to require `warp=on` and an IP different from the previous IP. Verification failure returns a retryable `ErrTraceVerificationFailed` (no burn; bounded by R13), and success records `TraceChecked`/`TraceVerified` on the lease plus a `rotation.log` entry with `warp=on` and the new IP. Unsupported modes warn and do not fabricate a verified trace. This exception never sends an OpenCode probe, a user-request probe, or a standalone health check; `/health/ready` reads cached trace fields only.
+
 ## Live verification
 
 `backend/internal/gateway/live_test.go` has build tag `live` and is excluded from normal tests. It accepts `OPENCODE_LIVE_PROXY=http://host:port` (wrapper HTTP CONNECT) or `OPENCODE_LIVE_PROXY=socks5://host:port` and skips when unset or unreachable; other schemes or URL shapes fail with a clear message. SOCKS5 uses `golang.org/x/net/proxy.SOCKS5`; HTTP uses a stdlib `CONNECT` dialer in the test file, so there is no `egress` import, and TLS fingerprints are not re-run. It sends one request each through the gateway to `/v1/chat/completions` (explicit body with `"model":"big-pickle"`), `/v1/messages`, and `/v1/models`, records the actual statuses, and checks the OpenAI model-list shape `{"data":[{"id": ...}]}` without transforming any response.
@@ -161,7 +168,7 @@ cd backend && OPENCODE_LIVE_PROXY=http://127.0.0.1:${WARP_PROXY_PORT:-40001} go 
 cd backend && OPENCODE_LIVE_PROXY=socks5://127.0.0.1:1080 go test -tags live ./...
 ```
 
-The wrapper is an egress source, not an upstream; its `/_status`, `/_rotate`, and `/health` control API is wrapper-local and never contacted by this test. `OPENCODE_LIVE_PROXY` is not set and no WARP wrapper/proxy is available in this environment, so the test was **not run** on `2026-12-31T11:11:04Z`; no live statuses or model-shape results are recorded or fabricated. `OPENCODE_UPSTREAM_URL` is required by config with no fallback (`.env.example` example `https://opencode.ai/inference/openai/v1`); `OPENCODE_ANTHROPIC_URL` defaults to `https://opencode.ai/inference/anthropic/v1/messages` and `OPENCODE_MODELS_URL` defaults to `https://opencode.ai/inference/v1/models`. The test uses these env values/defaults and requires `OPENCODE_UPSTREAM_URL`.
+The wrapper is an egress source, not an upstream; its `/_status`, `/_rotate`, and `/health` control API is wrapper-local and never contacted by this test. `OPENCODE_LIVE_PROXY` is not set and no WARP wrapper/proxy is available in this environment, so the test was **not run** on `2026-12-31T11:11:04Z`; no live statuses or model-shape results are recorded or fabricated. Live tests, the `WARP_VERIFY_TRACE` rotation-log check, and machine-id recycle remain unverified until an environment exists; no results are fabricated. `OPENCODE_UPSTREAM_URL` is required by config with no fallback (`.env.example` example `https://opencode.ai/inference/openai/v1`); `OPENCODE_ANTHROPIC_URL` defaults to `https://opencode.ai/inference/anthropic/v1/messages` and `OPENCODE_MODELS_URL` defaults to `https://opencode.ai/inference/v1/models`. The test uses these env values/defaults and requires `OPENCODE_UPSTREAM_URL`.
 
 ### Results
 

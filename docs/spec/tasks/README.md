@@ -1,6 +1,6 @@
 # Tasks
 
-> **Status:** v1.3
+> **Status:** v1.4
 > Tasks are ordered by dependency. Each task has acceptance criteria and
 > references to relevant business rules or decisions.
 >
@@ -43,6 +43,15 @@ Executable work items for AI agents, one file per task.
 | [task-27-live-verification.md](./task-27-live-verification.md) | Live upstream verification | Task 26 or manual proxy |
 | [task-28-e2e-verification.md](./task-28-e2e-verification.md) | E2E verification procedure | Task 27 |
 | [task-29-docs-defaults.md](./task-29-docs-defaults.md) | Docs and defaults sweep | Tasks 23–28 |
+| [task-30-stream-safety.md](./task-30-stream-safety.md) | Stream safety | nothing |
+| [task-31-fail-closed-egress.md](./task-31-fail-closed-egress.md) | Fail-closed outbound guard | nothing |
+| [task-32-health-endpoints.md](./task-32-health-endpoints.md) | Health endpoints | nothing |
+| [task-33-diagnostics-panel.md](./task-33-diagnostics-panel.md) | Dashboard diagnostics panel | Task 32 |
+| [task-34-trace-verification.md](./task-34-trace-verification.md) | Trace-verified rotation | nothing |
+| [task-35-failure-cooldown.md](./task-35-failure-cooldown.md) | Failure cooldown (R22) | nothing |
+| [task-36-model-discovery.md](./task-36-model-discovery.md) | Model discovery | nothing |
+| [task-37-token-usage.md](./task-37-token-usage.md) | Token usage metrics and panel | nothing |
+| [task-38-machine-id-recycle.md](./task-38-machine-id-recycle.md) | Experimental machine-id recycle | nothing |
 
 ## Task ordering summary
 
@@ -52,11 +61,14 @@ Task 0 → Task 10 → Task 11 → Task 12 → Task 13 → Task 14
 Task 9 + Task 14 → Task 15 → Task 16
 Task 4 + Task 5 → Task 17 → Task 18 → Task 19 → Task 20 → Task 21 → Task 22
 {23,24,25,26} → 27 → 28 → 29
+{30,31,32,34,35,36,37,38} → 39
+32 → 33
 ```
 
 Tasks 10–14 (frontend) can run in parallel with Tasks 2–9 (backend) after Task 0 and Task 7 are done.
 Tasks 17–22 add the gateway data plane; Task 18 also depends on Task 6 (metrics).
 Tasks 23–26 are parallel; Task 27 depends on Task 26 or a manual proxy, Task 28 depends on Task 27, and Task 29 depends on Tasks 23–28.
+Tasks 30–38 are independent except Task 33 depends on Task 32; Task 37's frontend panel follows its backend work; all feed Task 39.
 
 *End of task list.*
 

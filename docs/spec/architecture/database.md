@@ -1,6 +1,6 @@
 # Database
 
-SQLite with two tables:
+SQLite with four tables. Migrations live in `backend/migrations/`: `0001_burned_ips.sql`, `0002_rotations.sql`, `0003_model_catalog.sql`, and `0004_token_usage.sql` (the latter two are idempotent).
 
 **`burned_ips`**
 - `ip` TEXT PRIMARY KEY
@@ -22,5 +22,19 @@ SQLite with two tables:
 - `error_code` TEXT NULL
 - `error_message` TEXT NULL
 - Index on `started_at` for sorting
+
+**`model_catalog`**
+- `id` TEXT PRIMARY KEY
+- `protocol` TEXT
+- `metadata_json` TEXT
+- `discovered_at` INTEGER (stale rows are marked `0`, not deleted; only `discovered_at>0` is served)
+
+**`token_usage`**
+- `id` INTEGER PRIMARY KEY AUTOINCREMENT
+- `ip` TEXT, `model` TEXT, `endpoint` TEXT
+- `prompt_tokens` INTEGER, `completion_tokens` INTEGER, `total_tokens` INTEGER
+- `duration_ms` INTEGER
+- `created_at` INTEGER
+- Index on `created_at`
 
 Auto-purge runs on a ticker (e.g., every 60s) deleting `burned_ips` rows where `expires_at < now`.

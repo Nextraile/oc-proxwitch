@@ -6,21 +6,20 @@ quota/failure signals, and keeps a TTL-based burn list until quota resets.
 
 ## Features
 
-- Egress rotation engine with WARP and manual proxy providers
-- Automatic startup rotation plus manual trigger (`POST /api/v1/rotations`)
-- TTL-based burn list per reason with automatic and manual purge
-- SQLite persistence, SSE dashboard, and Prometheus metrics at `/metrics`
+- Egress rotation engine with WARP wrapper and manual proxy providers; fail-closed outbound (`EGRESS_MODE`)
+- Startup rotation plus manual trigger (`POST /api/v1/rotations`), stream-aware waits, failure cooldown (R22)
+- TTL burn list with auto/manual purge, SQLite persistence, SSE dashboard, Prometheus `/metrics`
+- Operational `/health/egress`, `/health/ready`, `/usage`; diagnostics and token-usage panels
+- Model discovery cache, optional trace-verified rotation, experimental idle recycle
 - Spec-first OpenAPI 3.1 contract; separately deployed Go backend and Svelte/Vite frontend
 
 ## Quickstart
 
 ### Prerequisites
 
-- Go 1.22+; Node.js 20+ and npm; `make`
-- Optional: Docker and Docker Compose
-- A real egress source: a real proxy (never TEST-NET/documentation ranges) or a
-  reachable WARP wrapper / host `warp-cli`. Verify a proxy first with
-  `curl -x <proxy> https://api.ipify.org`.
+- Go 1.22+; Node.js 20+ and npm; `make`; optional Docker and Docker Compose
+- A real egress source: real proxy (never TEST-NET/documentation ranges) or
+  reachable WARP wrapper / host `warp-cli`; verify with `curl -x <proxy> https://api.ipify.org`.
 
 ### Local development
 
@@ -31,23 +30,17 @@ make dev-frontend  # Terminal 2: dashboard on :5173
 ```
 
 - Dashboard: <http://localhost:5173> (`FRONTEND_PORT`)
-- Backend API: <http://localhost:8787> (`/health`, `/metrics`, `/api/v1/...`; `ROTATOR_PORT`)
+- Backend: <http://localhost:8787> (`ROTATOR_PORT`; `/health`, `/health/egress`, `/health/ready`, `/usage`, `/metrics`, `/api/v1/...`)
 
-Defaults are in [`.env.example`](.env.example). `make dev-backend` loads
-repo-root `.env` literally (shell commands are not executed); direct
-`go run ./cmd/rotator` reads process environment only and requires
-`OPENCODE_UPSTREAM_URL`. `make dev-frontend` also reads `ROTATOR_PORT`,
-`FRONTEND_PORT`, and proxy settings.
+Defaults are in [`.env.example`](.env.example). `make dev-backend` loads repo-root
+`.env` literally (no shell execution); direct `go run ./cmd/rotator` reads process
+env only and requires `OPENCODE_UPSTREAM_URL`. `make dev-frontend` also reads
+`ROTATOR_PORT`, `FRONTEND_PORT`, and proxy settings.
 
-Startup rotation runs automatically and asynchronously before serving; do not
-call `POST /api/v1/rotations` to obtain the first lease. Check `/api/v1/status`:
-
-```bash
-curl -sS http://localhost:8787/api/v1/status
-```
-
-Send a real chat request with an explicit model; the gateway does not rewrite
-the client body (the default model is only a probe fallback):
+Startup rotation runs asynchronously before serving; do not call
+`POST /api/v1/rotations` for the first lease. Check `/api/v1/status`:
+`curl -sS http://localhost:8787/api/v1/status`. Send a real chat request with an
+explicit model (body is not rewritten; default model is only a probe fallback):
 
 ```bash
 curl -sS -X POST http://localhost:8787/v1/chat/completions \
@@ -55,34 +48,30 @@ curl -sS -X POST http://localhost:8787/v1/chat/completions \
   -d '{"model":"big-pickle","messages":[{"role":"user","content":"Reply with OK"}],"stream":false}'
 ```
 
-See the [E2E verification procedure](docs/operations/e2e-verification.md) for
-prerequisites, result interpretation, live tests, and the checklist.
+See the [E2E verification procedure](docs/operations/e2e-verification.md).
 
 ### Docker Compose
 
-From the repo root, pass `--env-file .env` when `.env` exists (omit it otherwise):
+From repo root, pass `--env-file .env` when `.env` exists (omit otherwise).
+Dashboard: <http://localhost:5173>; backend health: <http://localhost:8787/health>.
 
 ```bash
 # Default: manual proxy fallback (no WARP wrapper container)
 docker compose --env-file .env -f docker/docker-compose.yml up --build
-
 # Optional rotating WARP wrapper profile (build local image first)
-make warp-build
-docker compose --env-file .env -f docker/docker-compose.yml --profile warp up
+make warp-build && docker compose --env-file .env -f docker/docker-compose.yml --profile warp up
 ```
-
-- Dashboard: <http://localhost:5173>; backend health: <http://localhost:8787/health>
 
 `warp-rotating-proxy` runs with `--profile warp` from local image
 `opencode-proxwitch/warp-rotating-proxy:v0.2.5` (`pull_policy: never`), publishing
 `127.0.0.1:${WARP_PROXY_PORT:-40001}` to fixed port 40001 and needing
-`/dev/net/tun` plus `NET_ADMIN` (Windows 11: Docker Desktop WSL2). `make
-warp-status`/`warp-rotate` call host port. Entrypoint checks wrapper health, else
-falls back WARP → manual proxy → clear error. `WARP_ROTATE_MODE=static` fails fast
-after one lease instead of rotating (R11). Compose mounts repo-root `data/` at
-`/app/manual-data` (`MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`) and `logs/`
-at `/app/logs`; flat logs are `logs/backend/{api,gateway,rotation}.log` and
-`logs/frontend.log` (ignored except `.gitkeep`). Stop with `docker compose down`.
+`/dev/net/tun` plus `NET_ADMIN` (Windows 11: Docker Desktop WSL2). Entrypoint
+checks wrapper health, else falls back WARP → manual proxy → clear error.
+`WARP_ROTATE_MODE=static` fails fast after one lease instead of rotating (R11);
+CLI/TUN requires `EGRESS_MODE=tun` (default `proxy` refuses direct egress with
+502, no burn). Compose mounts `data/` at `/app/manual-data`
+(`MANUAL_PROXY_FILE=/app/manual-data/proxies.txt`) and `logs/` at `/app/logs`;
+flat logs: `logs/backend/{api,gateway,rotation}.log`, `logs/frontend.log`.
 
 ## Development commands
 
@@ -102,11 +91,13 @@ at `/app/logs`; flat logs are `logs/backend/{api,gateway,rotation}.log` and
 | `make warp-status` | Call wrapper `/_status` on host `WARP_PROXY_PORT` |
 | `make warp-rotate` | POST wrapper `/_rotate` (optional bearer token) |
 
-Optional frontend E2E: `cd frontend && npx playwright test` (Playwright Chromium required; see Troubleshooting). `make check-docs` also requires every `.env.example` key to be documented in this README.
+Optional frontend E2E: `cd frontend && npx playwright test` (Playwright Chromium
+required; see Troubleshooting). `make check-docs` checks every `.env.example`
+key appears here.
 
 ## Configuration
 
-All runtime settings are environment variables; defaults mirror [`.env.example`](.env.example). `OPENCODE_UPSTREAM_URL` is required with no config fallback; gateway and other runtime variables have defaults.
+All runtime settings are environment variables; defaults mirror [`.env.example`](.env.example). `OPENCODE_UPSTREAM_URL` is required with no config fallback; other runtime variables have defaults.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -115,6 +106,7 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error` |
 | `LOG_DIR` | `./logs` | Flat log root; writes `<LOG_DIR>/backend/{api,gateway,rotation}.log` |
 | `EGRESS_SOURCE` | `warp` | Egress provider: `warp` or `manual`; Compose entrypoint auto-selects |
+| `EGRESS_MODE` | `proxy` | `proxy` fails closed without a dialer; explicit `tun` for CLI/TUN warp-cli mode |
 | `WARP_PROXY_ADDR` | `http://warp-rotating-proxy:40001` | Wrapper HTTP proxy URL; empty selects `WARP_ROTATE_COMMAND`; legacy `socks5://warp:1080` rejected in control-api |
 | `WARP_PROXY_PORT` | `40001` | Host loopback port for wrapper profile; container fixed 40001 |
 | `WARP_ROTATE_URL` | `http://warp-rotating-proxy:40001/_rotate` | Wrapper rotate endpoint; `/_status` and `/health` derived from origin |
@@ -122,10 +114,12 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `WARP_ROTATE_COOLDOWN` | `15` | Shared rotation cooldown seconds; backend backs off on cooldown/unchanged IP (R13) |
 | `WARP_ROTATE_TOKEN` | (empty) | Optional bearer token for wrapper/backend rotate requests |
 | `WARP_ROTATE_COMMAND` | `warp-cli disconnect && warp-cli registration delete && warp-cli registration new && warp-cli connect` | Host WARP CLI/TUN rotation command; required only when `WARP_PROXY_ADDR` is empty |
+| `WARP_VERIFY_TRACE` | `false` | Opt-in rotation-time Cloudflare `cdn-cgi/trace` check (`warp=on`, changed IP); R14 trace exception, no OpenCode probe |
 | `MANUAL_PROXY_FILE` | `./data/proxies.txt` | Proxy list, one `http://host:port` or `socks5://host:port` per line; Compose uses `/app/manual-data/proxies.txt` |
 | `ROTATION_MAX_ATTEMPTS` | `5` | Maximum candidate search attempts (R13) |
 | `ROTATION_MIN_INTERVAL_MS` | `3000` | Minimum interval between egress source checks, ms (R12) |
 | `ROTATION_WAIT_MAX_MS` | `15000` | Maximum wait for async rotation completion, ms (R17) |
+| `ROTATE_ON_FAILURE_COOLDOWN` | `300` | Seconds after a failed rotation when new rotations are rejected (R22) |
 | `TIMEOUT_RETRY_MAX` | `3` | Same-IP timeout retries before burning the IP (R16) |
 | `TIMEOUT_BACKOFF_BASE_MS` | `1000` | Base timeout backoff, ms; doubles each retry |
 | `TIMEOUT_BACKOFF_MAX_MS` | `8000` | Maximum timeout backoff, ms |
@@ -140,6 +134,9 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `OPENCODE_UPSTREAM_URL` | (required) | Upstream OpenAI-compatible base URL; no config fallback (example `https://opencode.ai/inference/openai/v1`) |
 | `OPENCODE_ANTHROPIC_URL` | `https://opencode.ai/inference/anthropic/v1/messages` | Anthropic-protocol endpoint for `/v1/messages` |
 | `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` | Model catalog URL for `/v1/models` |
+| `MODEL_DISCOVERY_ENABLED` | `true` | Cache model discovery; fetch uses lease routing and never direct egress in proxy mode |
+| `MODEL_DISCOVERY_INTERVAL_SECONDS` | `300` | Discovery worker interval, seconds |
+| `MODEL_DISCOVERY_URL` | (empty) | Discovery fetch URL; defaults to `OPENCODE_MODELS_URL` when empty |
 | `OPENCODE_API_KEY` | `public` | Value for upstream `Authorization: Bearer` header |
 | `OPENCODE_CLIENT_VERSION` | `2.6.7` | Pinned client version upstream (D2); env wins over request headers |
 | `OPENCODE_DEFAULT_MODEL` | `big-pickle` | Probe fallback model only (D5, R20); client bodies not rewritten |
@@ -150,19 +147,28 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `GATEWAY_PROBE_ENABLED` | `true` | Set `false` to disable probe-first for large bodies (R20) |
 | `GATEWAY_MAX_RETRY_BODY_BYTES` | `10485760` | Maximum body size buffered for retry (R21) |
 | `GATEWAY_UPSTREAM_TIMEOUT_MS` | `120000` | Non-streaming upstream request timeout, ms |
+| `AUTO_RECYCLE_ENABLED` | `false` | Experimental opt-in idle machine-id recycle; keep `false` |
+| `AUTO_RECYCLE_THRESHOLD` | `50` | Successful rotations before requesting recycle |
+| `AUTO_RECYCLE_COMMAND` | (empty) | Command run before clean recycle exit; standard image lacks Docker CLI/socket |
 
 Frontend dev/build also reads `VITE_API_PROXY_TARGET` (optional Vite `/api`
-proxy target; default `http://localhost:${ROTATOR_PORT}`) and
-`VITE_API_BASE_URL` (default empty using relative `/api`; Docker builds default
-it to `http://localhost:${ROTATOR_PORT}` unless set).
+proxy target; default `http://localhost:${ROTATOR_PORT}`) and `VITE_API_BASE_URL`
+(default empty using relative `/api`; Docker builds default it to
+`http://localhost:${ROTATOR_PORT}` unless set).
 
 ## API and dashboard
 
-The dashboard (`FRONTEND_PORT`, default `5173`) shows the active IP, burn list
-with live TTL countdown, recent rotations, and rotate/purge actions. The HTTP
+The dashboard (`FRONTEND_PORT`, default `5173`) shows active IP, burn list with
+TTL countdown, recent rotations, rotate/purge actions, diagnostics (host IP from
+`window.location.hostname`, egress IP/source/age, tunnel state, direct-egress
+alert), and usage (today totals, per-model breakdown, recent tok/s). The HTTP
 contract is [`api/openapi.yaml`](api/openapi.yaml); endpoints include
-`/api/v1/status`, `/api/v1/burned-ips`, `/api/v1/rotations`,
-`/api/v1/events` (SSE), `/metrics`, and `/health`.
+`/api/v1/status`, `/api/v1/burned-ips`, `/api/v1/rotations`, `/api/v1/events`
+(SSE), `/metrics`, and `/health`. Operational `/health/egress`, `/health/ready`,
+and `/usage` are outside the OpenAPI validator: health returns 503 when
+degraded/not ready; `/usage` is best-effort token usage JSON.
+`WARP_VERIFY_TRACE=true` is the narrow opt-in rotation-time trace exception to
+R14; standalone health checks and OpenCode probes remain prohibited.
 
 ## Architecture and docs
 
@@ -179,19 +185,14 @@ The Go backend exposes JSON:API/SSE, rotation, burn-list pool, WARP/manual egres
 
 ## Troubleshooting
 
-**Port in use (`ROTATOR_PORT`/`FRONTEND_PORT`):** stop the conflicting process. Vite uses `strictPort`; adjust the port and optional `VITE_API_PROXY_TARGET`.
-
-**Dashboard cannot reach backend:** local Vite derives `/api` target from `ROTATOR_PORT`; Docker builds derive `VITE_API_BASE_URL` from `ROTATOR_PORT`. For separate origins, include the dashboard origin in `CORS_ALLOWED_ORIGINS`.
-
-**Docker unhealthy:** run from repo root with `--env-file .env` when `.env` exists, check `docker info`, `docker compose logs -f`, and port conflicts. Data persists in `rotator-data`.
-
-**`warp-cli` missing or rotation fails:** run `make warp-build` and use `--profile warp`, put `warp-cli` on `PATH` with `WARP_ROTATE_COMMAND`, or use the manual proxy fallback.
-
-**Playwright cannot launch Chromium on Linux/WSL:** run `cd frontend && npx playwright install chromium`; if shared libraries are missing, `npx playwright install-deps chromium` (sudo; packages such as `libnspr4`, `libnss3`, `libasound2`/`libasound2t64`).
-
-**Burn list not auto-purging:** check `BURN_PURGE_INTERVAL_SECONDS` and `rotator_burned_purged_total` at `/metrics` (`source="ttl"`).
-
-**Go tooling errors:** verify Go 1.22+ is on `PATH` and run `make install`; `make lint` uses `go run` and may need network access.
+- **Port in use (`ROTATOR_PORT`/`FRONTEND_PORT`):** stop conflicting process; Vite uses `strictPort`; adjust port and optional `VITE_API_PROXY_TARGET`.
+- **Dashboard cannot reach backend:** local Vite derives `/api` target from `ROTATOR_PORT`; Docker builds derive `VITE_API_BASE_URL` from `ROTATOR_PORT`. For separate origins add dashboard origin to `CORS_ALLOWED_ORIGINS`.
+- **Docker unhealthy:** run from repo root with `--env-file .env` when present; check `docker info`, `docker compose logs -f`, port conflicts. Data persists in `rotator-data`.
+- **`warp-cli` missing or rotation fails:** run `make warp-build` with `--profile warp`, put `warp-cli` on `PATH` with `WARP_ROTATE_COMMAND` and `EGRESS_MODE=tun`, or use manual proxies.
+- **Recycle in Compose:** check `/app/data/.recycle_requested` via `make recycle-check`; standard image lacks Docker CLI/socket for `AUTO_RECYCLE_COMMAND`.
+- **Playwright Chromium on Linux/WSL:** `cd frontend && npx playwright install chromium`; if libraries missing, `npx playwright install-deps chromium` (sudo; e.g. `libnspr4`, `libnss3`, `libasound2`/`libasound2t64`).
+- **Burn list not auto-purging:** check `BURN_PURGE_INTERVAL_SECONDS` and `rotator_burned_purged_total` at `/metrics` (`source="ttl"`).
+- **Go tooling errors:** verify Go 1.22+ on `PATH` and run `make install`; `make lint` uses `go run` and may need network.
 
 ## License
 
