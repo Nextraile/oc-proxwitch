@@ -193,3 +193,70 @@ func TestStreamMidFailureBurnsIPAndAborts_R19(t *testing.T) {
 		t.Fatalf("WaitForLease calls = %d, want 1", waits)
 	}
 }
+
+func TestStreamFailureMidway_R3(t *testing.T) {
+	first, _ := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "100000")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"n\":1}\n\n")
+		flusher.Flush()
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	})
+	second, secondRec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"n\":2}\n\n")
+	})
+	engine := newScriptedEngine(
+		leaseForServer(t, "203.0.113.1", first),
+		leaseForServer(t, "203.0.113.2", second),
+	)
+	gw, err := New(engine, Options{
+		Upstream:            testUpstreamOptions(),
+		MaxRetries:          3,
+		ProbeThresholdBytes: 1 << 20,
+		MaxRetryBodyBytes:   1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	server := startGatewayServer(t, gw)
+
+	resp, err := http.Post(server.URL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"big-pickle","stream":true}`))
+	if err != nil {
+		t.Fatalf("POST gateway error = %v", err)
+	}
+	_, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr == nil {
+		t.Fatal("read stream error = nil, want aborted connection error")
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 before mid-stream failure", resp.StatusCode)
+	}
+
+	burns := engine.burnsSnapshot()
+	if len(burns) != 1 || burns[0].ip != "203.0.113.1" || burns[0].reason != domain.BurnReasonConnectionFailed {
+		t.Fatalf("burns = %+v, want one connection_failed burn for 203.0.113.1", burns)
+	}
+	starts, finishes, open, log := engine.streamSnapshot()
+	if starts != 1 || finishes != 1 || open != 0 {
+		t.Fatalf("stream lifecycle = starts %d finishes %d open %d, want 1/1/0", starts, finishes, open)
+	}
+	if len(log) != 3 || log[0] != "start" || log[1] != "finish" || log[2] != "burn" {
+		t.Fatalf("stream/burn order = %v, want [start finish burn]", log)
+	}
+	if got := len(secondRec.requests()); got != 0 {
+		t.Fatalf("second backend requests = %d, want 0 after abort", got)
+	}
+}

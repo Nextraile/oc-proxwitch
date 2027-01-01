@@ -220,11 +220,12 @@ func (s *fakeRotationStore) List(_ context.Context, filter rotation.ListFilter) 
 }
 
 type testEnvOptions struct {
-	egress       rotation.Egress
-	activeIP     *domain.IP
-	now          time.Time
-	egressSource string
-	origins      []string
+	egress          rotation.Egress
+	activeIP        *domain.IP
+	now             time.Time
+	egressSource    string
+	origins         []string
+	rotationWaitMax time.Duration
 }
 
 type testEnv struct {
@@ -264,7 +265,11 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 		t.Fatalf("rotation.NewSearcher() error = %v", err)
 	}
 	repo := newFakeRotationStore()
-	engine, err := rotation.NewEngine(repo, searcher, rotation.EngineOptions{ActiveIP: opts.activeIP, Events: eventBus})
+	engine, err := rotation.NewEngine(repo, searcher, rotation.EngineOptions{
+		ActiveIP:        opts.activeIP,
+		Events:          eventBus,
+		RotationWaitMax: opts.rotationWaitMax,
+	})
 	if err != nil {
 		t.Fatalf("rotation.NewEngine() error = %v", err)
 	}
