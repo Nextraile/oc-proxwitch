@@ -122,6 +122,10 @@ type Config struct {
 	GatewayProbeEnabled        bool
 	GatewayMaxRetryBodyBytes   int64
 	GatewayUpstreamTimeout     time.Duration
+
+	AutoRecycleEnabled   bool
+	AutoRecycleThreshold int
+	AutoRecycleCommand   string
 }
 
 const (
@@ -165,6 +169,8 @@ const (
 	defaultGatewayProbeEnabled        = "true"
 	defaultGatewayMaxRetryBodyBytes   = "10485760"
 	defaultGatewayUpstreamTimeoutMS   = "120000"
+	defaultAutoRecycleEnabled         = "false"
+	defaultAutoRecycleThreshold       = "50"
 )
 
 // Load reads and validates configuration from environment variables.
@@ -334,6 +340,16 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.GatewayUpstreamTimeout = time.Duration(timeoutMS) * time.Millisecond
+
+	cfg.AutoRecycleEnabled, err = boolFromEnv("AUTO_RECYCLE_ENABLED", defaultAutoRecycleEnabled)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AutoRecycleThreshold, err = positiveIntFromEnv("AUTO_RECYCLE_THRESHOLD", defaultAutoRecycleThreshold)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AutoRecycleCommand = envOr("AUTO_RECYCLE_COMMAND", "")
 
 	if !cfg.WarpRotateMode.Valid() {
 		return Config{}, fmt.Errorf("WARP_ROTATE_MODE must be control-api or static, got %q", cfg.WarpRotateMode)
