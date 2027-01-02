@@ -73,6 +73,7 @@ export function createStatusStore(deps: StatusStoreDeps = {}): StatusStore {
           currentRotationId: null,
           activeIp: event.data['new-ip'],
         }));
+        void refresh({ background: true });
         break;
       case 'rotation.failed':
         eventRevision += 1;
@@ -81,6 +82,7 @@ export function createStatusStore(deps: StatusStoreDeps = {}): StatusStore {
           searching: false,
           currentRotationId: null,
         }));
+        void refresh({ background: true });
         break;
       default:
         break;

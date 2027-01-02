@@ -346,4 +346,50 @@ describe('dashboard sync controller', () => {
     expect(stores.usage.cancel).toHaveBeenCalledTimes(1);
     expect(stream.disconnects[0]).toHaveBeenCalledTimes(1);
   });
+
+  test('hidden at start skips foreground refresh and pollers until visible', () => {
+    const stores = makeStores();
+    const stream = makeStream();
+    const visibility = makeVisibility(true);
+    const sync = createDashboardSync({
+      stores,
+      stream,
+      visibility: visibility.adapter,
+    });
+    const cleanup = sync.start();
+
+    for (const refresh of [
+      stores.status.refresh,
+      stores.burnedIPs.refresh,
+      stores.rotations.refresh,
+      stores.diagnostics.refresh,
+      stores.usage.refresh,
+    ]) {
+      expect(refresh).not.toHaveBeenCalled();
+    }
+    expect(stores.diagnostics.start).not.toHaveBeenCalled();
+    expect(stores.usage.start).not.toHaveBeenCalled();
+    expect(get(sync.syncState).paused).toBe(true);
+    expect(stream.connect).toHaveBeenCalledTimes(1);
+    expect(stream.disconnects[0]).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(15000);
+    expect(stores.status.refresh).not.toHaveBeenCalled();
+
+    visibility.setHidden(false);
+    for (const refresh of [
+      stores.status.refresh,
+      stores.burnedIPs.refresh,
+      stores.rotations.refresh,
+      stores.diagnostics.refresh,
+      stores.usage.refresh,
+    ]) {
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledWith({ background: true });
+    }
+    expect(stores.diagnostics.start).toHaveBeenCalledTimes(1);
+    expect(stores.usage.start).toHaveBeenCalledTimes(1);
+    expect(get(sync.syncState).paused).toBe(false);
+    cleanup();
+  });
 });

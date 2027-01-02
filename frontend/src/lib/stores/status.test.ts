@@ -138,6 +138,74 @@ describe('status store', () => {
     store.destroy();
   });
 
+  test('terminal rotation events trigger background refresh with revision guards', async () => {
+    const eventStore = writable<ServerEvent | null>(null);
+    const resolvers: Array<(document: StatusDocument) => void> = [];
+    const getStatus = vi.fn(
+      () =>
+        new Promise<StatusDocument>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const store = createStatusStore({ api: { getStatus }, events: eventStore });
+
+    eventStore.set({
+      name: 'rotation.succeeded',
+      data: { id: 'rotation-1', 'new-ip': '203.0.113.77', attempts: 2 },
+    });
+    expect(get(store)).toMatchObject({
+      searching: false,
+      currentRotationId: null,
+      activeIp: '203.0.113.77',
+    });
+    expect(getStatus).toHaveBeenCalledTimes(1);
+
+    eventStore.set({
+      name: 'rotation.started',
+      data: { id: 'rotation-2', trigger: 'reactive', 'started-at': '2025-01-01T12:01:00Z' },
+    });
+    resolvers[0](statusDoc);
+    for (let i = 0; i < 5; i += 1) {
+      await Promise.resolve();
+    }
+    expect(get(store)).toMatchObject({
+      searching: true,
+      currentRotationId: 'rotation-2',
+      activeIp: '203.0.113.77',
+    });
+
+    eventStore.set({
+      name: 'rotation.failed',
+      data: { id: 'rotation-2', attempts: 1, reason: 'no valid candidate' },
+    });
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(get(store)).toMatchObject({ searching: false, currentRotationId: null });
+
+    resolvers[1]({
+      ...statusDoc,
+      data: {
+        ...statusDoc.data,
+        attributes: {
+          ...statusDoc.data.attributes,
+          'active-ip': '203.0.113.90',
+          'egress-source': 'manual',
+          'uptime-seconds': 120,
+        },
+      },
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await Promise.resolve();
+    }
+    expect(get(store)).toMatchObject({
+      activeIp: '203.0.113.90',
+      egressSource: 'manual',
+      uptimeSeconds: 120,
+      searching: false,
+      loading: false,
+    });
+    store.destroy();
+  });
+
   test('background refresh keeps data, discards event-stale snapshots, and reports errors', async () => {
     const eventStore = writable<ServerEvent | null>(null);
     let resolveSecond!: (document: StatusDocument) => void;

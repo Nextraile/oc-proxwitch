@@ -67,6 +67,12 @@
     </p>
   {/if}
 
+  {#if $syncState.streamError}
+    <p class="banner stream-error" role="alert">
+      Live updates interrupted: {$syncState.streamError}. Polling continues.
+    </p>
+  {/if}
+
   <main id="dashboard-main" class="layout" aria-label="Dashboard" tabindex="-1">
     <StatusCard />
     <BurnTable />
@@ -136,7 +142,7 @@
     background: color-mix(in srgb, var(--amber) 82%, var(--mist));
   }
 
-  .skip-link:focus {
+  .skip-link:focus-visible {
     transform: translateY(0);
   }
 

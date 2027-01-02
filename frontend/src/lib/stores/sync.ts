@@ -297,11 +297,16 @@ export function createDashboardSync(deps: DashboardSyncDeps = {}): DashboardSync
       }),
     );
 
-    refreshAll(false);
+    const initiallyHidden = visibility.hidden();
+    if (initiallyHidden) {
+      applyHidden();
+    } else {
+      refreshAll(false);
+      stores.diagnostics.start();
+      stores.usage.start();
+      startCoreTimer();
+    }
     disconnectStream = stream.connect({ onReconnect: resyncAfterReconnect });
-    stores.diagnostics.start();
-    stores.usage.start();
-    startCoreTimer();
 
     const unsubscribeVisibility = visibility.subscribe(() => {
       if (!running) {
@@ -313,9 +318,6 @@ export function createDashboardSync(deps: DashboardSyncDeps = {}): DashboardSync
         applyVisible();
       }
     });
-    if (visibility.hidden()) {
-      applyHidden();
-    }
 
     const cleanup = () => {
       if (!running) {
