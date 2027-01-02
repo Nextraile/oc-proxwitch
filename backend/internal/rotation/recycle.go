@@ -102,9 +102,12 @@ func (r *Recycler) Run(ctx context.Context) error {
 				}
 				return err
 			}
-			flagErr := writeRecycleFlag(r.flagPath)
+			if flagErr := writeRecycleFlag(r.flagPath); flagErr != nil {
+				r.triggered.Store(false)
+				return flagErr
+			}
 			var cmdErr error
-			if flagErr == nil && strings.TrimSpace(r.command) != "" {
+			if strings.TrimSpace(r.command) != "" {
 				cmdErr = runRecycleCommand(ctx, r.command)
 			}
 			r.shutdownOne.Do(func() {
@@ -112,9 +115,6 @@ func (r *Recycler) Run(ctx context.Context) error {
 					r.shutdown()
 				}
 			})
-			if flagErr != nil {
-				return flagErr
-			}
 			return cmdErr
 		}
 	}

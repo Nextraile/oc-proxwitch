@@ -37,6 +37,7 @@ type scriptedEngine struct {
 	waits          int
 	burns          []burnRecord
 	waitErr        error
+	burnErr        error
 	streamLog      []string
 	streamOpen     int
 	streamStarts   int
@@ -67,6 +68,9 @@ func (e *scriptedEngine) WaitForLease(_ context.Context, _ time.Duration) (rotat
 func (e *scriptedEngine) BurnAndRotateAsync(_ context.Context, ip string, reason domain.BurnReason) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.burnErr != nil {
+		return e.burnErr
+	}
 	e.burns = append(e.burns, burnRecord{ip: ip, reason: reason})
 	e.streamLog = append(e.streamLog, "burn")
 	if e.pos < len(e.leases)-1 {

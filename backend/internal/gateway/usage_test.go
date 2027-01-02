@@ -267,6 +267,129 @@ func TestUsagePersisted(t *testing.T) {
 	})
 }
 
+func TestUsageStreamNestedFamilies_A7(t *testing.T) {
+	cases := []struct {
+		name       string
+		path       string
+		body       string
+		model      string
+		stream     string
+		wantPrompt int
+		wantComp   int
+		wantTotal  int
+	}{
+		{
+			name:  "messages nested message.usage and delta usage",
+			path:  "/v1/messages",
+			body:  `{"model":"claude-stream","messages":[{"role":"user","content":"hi"}],"stream":true}`,
+			model: "claude-stream",
+			stream: "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n" +
+				"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
+				"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n" +
+				"data: {\"type\":\"message_stop\"}\n\n",
+			wantPrompt: 12,
+			wantComp:   9,
+			wantTotal:  21,
+		},
+		{
+			name:  "responses nested response.usage",
+			path:  "/v1/responses",
+			body:  `{"model":"resp-stream","input":"hi","stream":true}`,
+			model: "resp-stream",
+			stream: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":8,\"output_tokens\":5,\"total_tokens\":13}}}\n\n",
+			wantPrompt: 8,
+			wantComp:   5,
+			wantTotal:  13,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, tc.stream)
+			}))
+			defer upstream.Close()
+			db := openUsageTestDB(t)
+			store := NewSQLUsageStore(db)
+			gw := usageGateway(t, upstream, store, nil, nil)
+
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			if rec.Body.String() != tc.stream {
+				t.Fatalf("stream body altered:\ngot:  %q\nwant: %q", rec.Body.String(), tc.stream)
+			}
+			var (
+				model, endpoint           string
+				prompt, completion, total int
+			)
+			err := db.QueryRow(`SELECT model, endpoint, prompt_tokens, completion_tokens, total_tokens FROM token_usage`).
+				Scan(&model, &endpoint, &prompt, &completion, &total)
+			if err != nil {
+				t.Fatalf("query token_usage error = %v", err)
+			}
+			if model != tc.model || endpoint != tc.path || prompt != tc.wantPrompt || completion != tc.wantComp || total != tc.wantTotal {
+				t.Fatalf("row = model:%q endpoint:%q tokens:%d/%d/%d, want %q %q %d/%d/%d",
+					model, endpoint, prompt, completion, total, tc.model, tc.path, tc.wantPrompt, tc.wantComp, tc.wantTotal)
+			}
+		})
+	}
+}
+
+func TestStreamUsageObserverOversizedLineBounded_A7(t *testing.T) {
+	var observer streamUsageObserver
+	huge := bytes.Repeat([]byte("x"), 2<<20)
+	if _, err := observer.Write(huge); err != nil {
+		t.Fatalf("observer.Write() error = %v", err)
+	}
+	if got := len(observer.pending); got > 1<<20 {
+		t.Fatalf("pending bytes after oversized line = %d, want <= 1MiB cap", got)
+	}
+	if _, err := observer.Write([]byte("\ndata: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":5,\"total_tokens\":9}}\n\n")); err != nil {
+		t.Fatalf("observer.Write() after oversized line error = %v", err)
+	}
+	usage, ok := observer.Usage()
+	if !ok || usage.PromptTokens != 4 || usage.CompletionTokens != 5 || usage.TotalTokens != 9 {
+		t.Fatalf("usage after oversized line = %+v ok=%t, want 4/5/9", usage, ok)
+	}
+}
+
+func TestUsageStreamOversizedLinePassesThrough_A7(t *testing.T) {
+	hugeLine := "data: " + strings.Repeat("x", 2<<20)
+	upstreamBody := hugeLine + "\n\ndata: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":5,\"total_tokens\":9}}\n\ndata: [DONE]\n\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, upstreamBody)
+	}))
+	defer upstream.Close()
+	db := openUsageTestDB(t)
+	store := NewSQLUsageStore(db)
+	gw := usageGateway(t, upstream, store, nil, nil)
+
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"oversized","stream":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != upstreamBody {
+		t.Fatalf("stream body altered: got len %d want len %d", len(rec.Body.String()), len(upstreamBody))
+	}
+	var total int
+	if err := db.QueryRow(`SELECT total_tokens FROM token_usage`).Scan(&total); err != nil {
+		t.Fatalf("query token_usage error = %v", err)
+	}
+	if total != 9 {
+		t.Fatalf("persisted total_tokens = %d, want 9", total)
+	}
+}
+
 func TestUsageMetrics_A7(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

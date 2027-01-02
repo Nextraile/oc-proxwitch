@@ -673,6 +673,70 @@ func TestFailureCooldownBlocks_R22(t *testing.T) {
 	}
 }
 
+func TestBurnAndRotateChecksCooldownAfterStreamWait_R22(t *testing.T) {
+	store := newMemStore()
+	burner := &fakeBurner{}
+	active := domain.IP("203.0.113.1")
+	failureStarted := make(chan struct{})
+	releaseFailure := make(chan struct{})
+	var startedOnce sync.Once
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: egressFunc(func(ctx context.Context) (string, error) {
+			startedOnce.Do(func() { close(failureStarted) })
+			select {
+			case <-releaseFailure:
+				return "", errors.New("egress failed")
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}),
+		Pool:        poolFunc(func(domain.IP, domain.IP) bool { return true }),
+		MaxAttempts: 1,
+	})
+	engine := mustEngine(t, store, searcher, EngineOptions{
+		ActiveIP:        &active,
+		Burner:          burner,
+		FailureCooldown: 300 * time.Second,
+	})
+
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	waitForClosed(t, failureStarted)
+	engine.StreamStarted()
+	burnResult := make(chan error, 1)
+	go func() {
+		burnResult <- engine.BurnAndRotateAsync(context.Background(), "203.0.113.1", domain.BurnReasonQuotaExceeded)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	close(releaseFailure)
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusFailed {
+		t.Fatalf("rotation status = %q, want failed", completed.Status)
+	}
+	engine.StreamFinished()
+
+	select {
+	case err := <-burnResult:
+		if !errors.Is(err, ErrFailureCooldown) {
+			t.Fatalf("BurnAndRotateAsync() error = %v, want ErrFailureCooldown", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("BurnAndRotateAsync() did not return after stream finished")
+	}
+	if calls := burner.snapshot(); len(calls) != 0 {
+		t.Fatalf("burn calls during cooldown after wait = %+v, want none", calls)
+	}
+	if activeIP := engine.ActiveIP(); activeIP == nil || *activeIP != active {
+		t.Fatalf("ActiveIP() after blocked burn = %v, want %s", activeIP, active)
+	}
+}
+
 func TestFailureCooldownEgressFailure_R22(t *testing.T) {
 	clock := newFakeClock()
 	searcher := mustSearcher(t, SearchOptions{

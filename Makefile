@@ -104,6 +104,13 @@ recycle-check:
 			exit 0; \
 		fi; \
 	fi; \
+	if [ -f .env ]; then \
+		while IFS='=' read -r key value || [ -n "$$key" ]; do \
+			case "$$key" in ''|'#'*) continue ;; esac; \
+			case "$$key" in *[!A-Za-z0-9_]*) continue ;; esac; \
+			if ! printenv "$$key" >/dev/null 2>&1; then export "$$key=$$value"; fi; \
+		done < .env; \
+	fi; \
 	cd backend; \
 	db_path="$${ROTATOR_DB_PATH:-./data/rotator.db}"; \
 	flag_path="$$(dirname "$$db_path")/.recycle_requested"; \
