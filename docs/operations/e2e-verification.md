@@ -169,15 +169,22 @@ curl -sS "http://localhost:${ROTATOR_PORT:-8787}/usage"
   `today`, `by_model`, `recent` with `tokens_per_second`). After the chat request
   above, confirm request/token totals update; missing usage is debug-logged only
   and never fails a request.
-- Open the dashboard (`FRONTEND_PORT`, default `5173`). The Diagnostics panel
-  polls `/health/egress`, `/health/ready`, and `/api/v1/status` every 5s and
-  refreshes on SSE `ip.activated`: host IP comes from
-  `window.location.hostname`, egress IP from `/health/egress.active_ip`,
-  `searching` from `/api/v1/status`, with source, lease age, tunnel state, and a
-  red alert when `direct_egress` is true. A 503 or degraded health response
-  renders quietly without console errors; a non-OK `/usage` renders an inline
-  error. The Usage panel polls `/usage` every 5s and shows today totals,
-  per-model breakdown, and recent tokens/second.
+- Open the dashboard (`FRONTEND_PORT`, default `5173`); it updates without manual
+  refresh. SSE drives live rotation/IP events while the sync controller refreshes
+  status/burn/rotations in the background every 15s with SSE open (5s fallback)
+  and resyncs all stores on reconnect (D07); diagnostics polls `/health/egress`,
+  `/health/ready`, and `/api/v1/status` every 5s and usage polls `/usage` every
+  5s while visible. Host IP comes from `window.location.hostname`, egress IP from
+  `/health/egress.active_ip`, `searching` from `/api/v1/status`, with source,
+  lease age, tunnel state, and a red alert when `direct_egress` is true. A 503 or
+  degraded health response renders quietly without console errors; a non-OK
+  `/usage` renders an inline error. Verify:
+  - rotate/purge actions and backend changes update panels without page reload;
+  - a hidden tab pauses polling, stops/cancels usage, and keeps SSE open; returning
+    visible resyncs and restarts polls;
+  - an SSE disconnect/reconnect (or stale heartbeat over 75s) reconnects,
+    resyncs, and shows connection state without stale or blank panels;
+  - no panel requires manual browser refresh.
 - Model discovery: with `MODEL_DISCOVERY_ENABLED=true` (default) and a populated
   cache, `/v1/models` serves the cached OpenAI list and `/v1/models/{id}` serves
   cached hits; a cache miss, disabled discovery, empty cache, or fetch failure
