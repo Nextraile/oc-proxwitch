@@ -170,12 +170,14 @@ curl -sS "http://localhost:${ROTATOR_PORT:-8787}/usage"
   above, confirm request/token totals update; missing usage is debug-logged only
   and never fails a request.
 - Open the dashboard (`FRONTEND_PORT`, default `5173`). The Diagnostics panel
-  polls `/health/egress` and `/health/ready` every 5s and refreshes on SSE
-  `ip.activated`: host IP comes from `window.location.hostname`, egress IP from
-  `/health/egress.active_ip`, with source, lease age, tunnel state, and a red
-  alert when `direct_egress` is true. A 503 or degraded response renders quietly
-  without console errors. The Usage panel polls `/usage` every 5s and shows
-  today totals, per-model breakdown, and recent tokens/second.
+  polls `/health/egress`, `/health/ready`, and `/api/v1/status` every 5s and
+  refreshes on SSE `ip.activated`: host IP comes from
+  `window.location.hostname`, egress IP from `/health/egress.active_ip`,
+  `searching` from `/api/v1/status`, with source, lease age, tunnel state, and a
+  red alert when `direct_egress` is true. A 503 or degraded health response
+  renders quietly without console errors; a non-OK `/usage` renders an inline
+  error. The Usage panel polls `/usage` every 5s and shows today totals,
+  per-model breakdown, and recent tokens/second.
 - Model discovery: with `MODEL_DISCOVERY_ENABLED=true` (default) and a populated
   cache, `/v1/models` serves the cached OpenAI list and `/v1/models/{id}` serves
   cached hits; a cache miss, disabled discovery, empty cache, or fetch failure
