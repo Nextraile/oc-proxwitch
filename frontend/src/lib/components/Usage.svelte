@@ -65,7 +65,7 @@
         <tbody>
           {#each $usage.byModel as model (model.model)}
             <tr>
-              <th scope="row">{model.model}</th>
+              <th scope="row" translate="no">{model.model}</th>
               <td>{model.promptTokens}</td>
               <td>{model.completionTokens}</td>
               <td>{model.totalTokens}</td>
@@ -80,9 +80,11 @@
 
 <style>
   .usage {
-    border: 1px solid #334155;
-    border-radius: 0.75rem;
-    padding: 1rem;
+    min-width: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: var(--panel);
+    padding: 1.25rem;
   }
 
   .header {
@@ -95,32 +97,39 @@
 
   h2 {
     margin: 0;
-    font-size: 1.125rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+    text-wrap: balance;
   }
 
   h3 {
     margin: 1.25rem 0 0;
-    font-size: 0.875rem;
+    font-size: 0.95rem;
     font-weight: 600;
+    text-wrap: balance;
   }
 
   dl {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-    gap: 0.75rem;
+    gap: 0.75rem 1rem;
     margin: 1rem 0 0;
   }
 
   dt {
-    color: #94a3b8;
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    color: var(--haze);
+    font-size: 0.8125rem;
+    font-weight: 600;
   }
 
   dd {
     margin: 0.25rem 0 0;
     overflow-wrap: anywhere;
+  }
+
+  dl dd {
+    font-family: var(--font-data);
+    font-variant-numeric: tabular-nums;
   }
 
   .table-wrap {
@@ -135,35 +144,38 @@
 
   th,
   td {
-    border-bottom: 1px solid #1e293b;
-    padding: 0.5rem 0.75rem 0.5rem 0;
+    border-bottom: 1px solid var(--line);
+    padding: 0.55rem 0.75rem 0.55rem 0;
     text-align: left;
     white-space: nowrap;
   }
 
   th {
-    color: #94a3b8;
-    font-size: 0.75rem;
+    color: var(--haze);
+    font-size: 0.8125rem;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
 
   tbody th {
     color: inherit;
+    font-family: var(--font-data);
     font-size: 0.875rem;
     font-weight: 500;
-    text-transform: none;
-    letter-spacing: 0;
+  }
+
+  td {
+    font-family: var(--font-data);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.875rem;
   }
 
   .empty {
-    color: #94a3b8;
+    color: var(--haze);
     margin: 0.75rem 0 0;
   }
 
   .error {
-    color: #fca5a5;
+    color: var(--coral);
     margin: 0.75rem 0 0;
   }
 </style>
