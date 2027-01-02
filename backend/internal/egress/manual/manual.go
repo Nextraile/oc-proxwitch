@@ -15,7 +15,10 @@ import (
 	"rotator/backend/internal/egress"
 )
 
-const defaultExitIPURL = "https://api.ipify.org"
+const (
+	defaultExitIPURL     = "https://api.ipify.org"
+	defaultHealthTimeout = 2 * time.Second
+)
 
 // ExitIPLookup performs a neutral exit-IP check through the lease dialer.
 type ExitIPLookup func(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (string, error)
@@ -51,6 +54,31 @@ func NewWithLookup(proxyFile string, lookup ExitIPLookup) *Provider {
 // Name returns the provider name.
 func (p *Provider) Name() string {
 	return "manual"
+}
+
+// Health checks that the proxy file is readable and the first proxy host accepts
+// a bounded TCP connection. No HTTP or OpenCode probe is sent (R14).
+func (p *Provider) Health(ctx context.Context) bool {
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	proxies, err := readProxies(p.proxyFile)
+	if err != nil || len(proxies) == 0 {
+		return false
+	}
+	parsed, err := url.Parse(proxies[0])
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", parsed.Host)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // Acquire returns the next proxy candidate in round-robin order as a lease.

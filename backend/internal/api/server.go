@@ -16,17 +16,19 @@ const defaultShutdownTimeout = 10 * time.Second
 
 // Routes maps HTTP endpoints to handlers.
 type Routes struct {
-	GetStatus      http.HandlerFunc
-	StreamEvents   http.HandlerFunc
-	ListBurnedIPs  http.HandlerFunc
-	PurgeBurnedIPs http.HandlerFunc
-	GetBurnedIP    http.HandlerFunc
-	PurgeBurnedIP  http.HandlerFunc
-	ListRotations  http.HandlerFunc
-	CreateRotation http.HandlerFunc
-	GetRotation    http.HandlerFunc
-	GetMetrics     http.HandlerFunc
-	GetHealth      http.HandlerFunc
+	GetStatus       http.HandlerFunc
+	StreamEvents    http.HandlerFunc
+	ListBurnedIPs   http.HandlerFunc
+	PurgeBurnedIPs  http.HandlerFunc
+	GetBurnedIP     http.HandlerFunc
+	PurgeBurnedIP   http.HandlerFunc
+	ListRotations   http.HandlerFunc
+	CreateRotation  http.HandlerFunc
+	GetRotation     http.HandlerFunc
+	GetMetrics      http.HandlerFunc
+	GetHealth       http.HandlerFunc
+	GetHealthEgress http.HandlerFunc
+	GetHealthReady  http.HandlerFunc
 	// Gateway handles /v1/* data-plane traffic; it is mounted without
 	// OpenAPI validation because it is outside the management API spec.
 	Gateway http.Handler
@@ -72,6 +74,11 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	mux.Handle("/", validator(apiMux))
+	if routes.GetHealthEgress == nil || routes.GetHealthReady == nil {
+		return nil, fmt.Errorf("api: missing handler for operational health endpoints")
+	}
+	mux.Handle("GET /health/egress", routes.GetHealthEgress)
+	mux.Handle("GET /health/ready", routes.GetHealthReady)
 	if routes.Gateway != nil {
 		mux.Handle("/v1/", routes.Gateway)
 	}

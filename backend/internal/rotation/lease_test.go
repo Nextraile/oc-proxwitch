@@ -380,3 +380,87 @@ func TestSearcherClosesRejectedLeases_R2(t *testing.T) {
 		t.Fatalf("valid lease closes = %d, want 0 before active", validClose)
 	}
 }
+
+func TestLeaseStatusSnapshot_A5(t *testing.T) {
+	clock := newFakeClock()
+	t0 := clock.Now()
+	active := domain.IP("203.0.113.1")
+	var mu sync.Mutex
+	calls := 0
+	secondStarted := make(chan struct{})
+	release := make(chan struct{})
+	searcher := mustSearcher(t, SearchOptions{
+		Egress: leaseEgress(func(ctx context.Context) (egress.Lease, error) {
+			mu.Lock()
+			call := calls
+			calls++
+			mu.Unlock()
+			if call == 0 {
+				lease := testLease("203.0.113.2", nil)
+				lease.Source = "warp"
+				lease.TraceChecked = true
+				lease.TraceVerified = true
+				return lease, nil
+			}
+			close(secondStarted)
+			select {
+			case <-release:
+				return testLease("203.0.113.3", nil), nil
+			case <-ctx.Done():
+				return egress.Lease{}, ctx.Err()
+			}
+		}),
+		Pool:        poolFunc(func(candidate, activeIP domain.IP) bool { return candidate != activeIP }),
+		MaxAttempts: 1,
+	})
+	engine := mustEngine(t, newMemStore(), searcher, EngineOptions{
+		ActiveIP: &active,
+		Burner:   &fakeBurner{},
+		Now:      clock.Now,
+	})
+
+	startup := engine.LeaseStatus()
+	if !startup.HasLease || startup.IP != "203.0.113.1" || startup.HasDialer ||
+		startup.Source != "" || !startup.AcquiredAt.Equal(t0) {
+		t.Fatalf("startup LeaseStatus() = %+v, want active 203.0.113.1 acquired at %v", startup, t0)
+	}
+
+	clock.Advance(10 * time.Second)
+	rot, err := engine.Trigger(context.Background(), domain.TriggerReactive)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	completed, err := engine.WaitForCompletion(context.Background(), rot.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForCompletion() error = %v", err)
+	}
+	if completed.Status != domain.RotationStatusSucceeded {
+		t.Fatalf("rotation status = %q, want succeeded", completed.Status)
+	}
+	snap := engine.LeaseStatus()
+	if !snap.HasLease || snap.IP != "203.0.113.2" || snap.Source != "warp" || !snap.HasDialer ||
+		!snap.TraceChecked || !snap.TraceVerified || !snap.AcquiredAt.Equal(t0.Add(10*time.Second)) {
+		t.Fatalf("LeaseStatus() after success = %+v, want active 203.0.113.2 with dialer/trace/acquired-at", snap)
+	}
+
+	if err := engine.BurnAndRotateAsync(context.Background(), "203.0.113.2", domain.BurnReasonQuotaExceeded); err != nil {
+		t.Fatalf("BurnAndRotateAsync() error = %v", err)
+	}
+	select {
+	case <-secondStarted:
+	case <-time.After(time.Second):
+		t.Fatal("replacement search did not start")
+	}
+	cleared := engine.LeaseStatus()
+	if cleared.HasLease || cleared.IP != "" || !cleared.AcquiredAt.IsZero() || cleared.HasDialer {
+		t.Fatalf("LeaseStatus() after burn = %+v, want cleared lease", cleared)
+	}
+	close(release)
+	lease, err := engine.WaitForLease(context.Background(), time.Second)
+	if err != nil {
+		t.Fatalf("WaitForLease() after burn error = %v", err)
+	}
+	if lease.IP != "203.0.113.3" {
+		t.Fatalf("WaitForLease() ip = %q, want 203.0.113.3", lease.IP)
+	}
+}
