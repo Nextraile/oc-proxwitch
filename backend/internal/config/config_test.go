@@ -51,6 +51,9 @@ var configEnvKeys = []string{
 	"GATEWAY_PROBE_ENABLED",
 	"GATEWAY_MAX_RETRY_BODY_BYTES",
 	"GATEWAY_UPSTREAM_TIMEOUT_MS",
+	"AUTO_RECYCLE_ENABLED",
+	"AUTO_RECYCLE_THRESHOLD",
+	"AUTO_RECYCLE_COMMAND",
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -201,6 +204,15 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.GatewayUpstreamTimeout != 120*time.Second {
 		t.Errorf("GatewayUpstreamTimeout = %v, want 120s", cfg.GatewayUpstreamTimeout)
 	}
+	if cfg.AutoRecycleEnabled {
+		t.Error("AutoRecycleEnabled = true, want false")
+	}
+	if cfg.AutoRecycleThreshold != 50 {
+		t.Errorf("AutoRecycleThreshold = %d, want 50", cfg.AutoRecycleThreshold)
+	}
+	if cfg.AutoRecycleCommand != "" {
+		t.Errorf("AutoRecycleCommand = %q, want empty", cfg.AutoRecycleCommand)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -249,6 +261,9 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("GATEWAY_PROBE_ENABLED", "false")
 	t.Setenv("GATEWAY_MAX_RETRY_BODY_BYTES", "4096")
 	t.Setenv("GATEWAY_UPSTREAM_TIMEOUT_MS", "2500")
+	t.Setenv("AUTO_RECYCLE_ENABLED", "true")
+	t.Setenv("AUTO_RECYCLE_THRESHOLD", "3")
+	t.Setenv("AUTO_RECYCLE_COMMAND", "sh /tmp/recycle.sh")
 
 	cfg, err := Load()
 	if err != nil {
@@ -377,6 +392,33 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.GatewayUpstreamTimeout != 2500*time.Millisecond {
 		t.Errorf("GatewayUpstreamTimeout = %v, want 2.5s", cfg.GatewayUpstreamTimeout)
+	}
+	if !cfg.AutoRecycleEnabled {
+		t.Error("AutoRecycleEnabled = false, want true")
+	}
+	if cfg.AutoRecycleThreshold != 3 {
+		t.Errorf("AutoRecycleThreshold = %d, want 3", cfg.AutoRecycleThreshold)
+	}
+	if cfg.AutoRecycleCommand != "sh /tmp/recycle.sh" {
+		t.Errorf("AutoRecycleCommand = %q", cfg.AutoRecycleCommand)
+	}
+}
+
+func TestRecycleDisabledByDefault_A8(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("OPENCODE_UPSTREAM_URL", "https://upstream.example/v1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.AutoRecycleEnabled {
+		t.Fatal("AutoRecycleEnabled = true, want false")
+	}
+	if cfg.AutoRecycleThreshold != 50 {
+		t.Fatalf("AutoRecycleThreshold = %d, want 50", cfg.AutoRecycleThreshold)
+	}
+	if cfg.AutoRecycleCommand != "" {
+		t.Fatalf("AutoRecycleCommand = %q, want empty", cfg.AutoRecycleCommand)
 	}
 }
 
@@ -588,6 +630,10 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "probe enabled invalid", key: "GATEWAY_PROBE_ENABLED", value: "maybe"},
 		{name: "max retry body zero", key: "GATEWAY_MAX_RETRY_BODY_BYTES", value: "0"},
 		{name: "upstream timeout zero", key: "GATEWAY_UPSTREAM_TIMEOUT_MS", value: "0"},
+		{name: "auto recycle enabled invalid", key: "AUTO_RECYCLE_ENABLED", value: "maybe"},
+		{name: "auto recycle threshold zero", key: "AUTO_RECYCLE_THRESHOLD", value: "0"},
+		{name: "auto recycle threshold negative", key: "AUTO_RECYCLE_THRESHOLD", value: "-1"},
+		{name: "auto recycle threshold not integer", key: "AUTO_RECYCLE_THRESHOLD", value: "abc"},
 	}
 
 	for _, tc := range cases {

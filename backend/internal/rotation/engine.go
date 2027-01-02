@@ -43,12 +43,13 @@ type Store interface {
 
 // EngineOptions configures an Engine.
 type EngineOptions struct {
-	ActiveIP        *domain.IP
-	Burner          Burner
-	Now             func() time.Time
-	Events          observability.EventBus
-	RotationWaitMax time.Duration
-	FailureCooldown time.Duration
+	ActiveIP            *domain.IP
+	Burner              Burner
+	Now                 func() time.Time
+	Events              observability.EventBus
+	RotationWaitMax     time.Duration
+	FailureCooldown     time.Duration
+	OnRotationSucceeded func()
 }
 
 // LeaseSnapshot is a point-in-time view of the active egress lease.
@@ -64,13 +65,14 @@ type LeaseSnapshot struct {
 
 // Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
 type Engine struct {
-	store           Store
-	search          *Searcher
-	now             func() time.Time
-	events          observability.EventBus
-	burner          Burner
-	rotationWaitMax time.Duration
-	failureCooldown time.Duration
+	store               Store
+	search              *Searcher
+	now                 func() time.Time
+	events              observability.EventBus
+	burner              Burner
+	rotationWaitMax     time.Duration
+	failureCooldown     time.Duration
+	onRotationSucceeded func()
 
 	mu              sync.Mutex
 	active          *job
@@ -113,14 +115,15 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	streamIdle := make(chan struct{})
 	close(streamIdle)
 	engine := &Engine{
-		store:           store,
-		search:          search,
-		now:             now,
-		events:          opts.Events,
-		burner:          opts.Burner,
-		rotationWaitMax: waitMax,
-		failureCooldown: failureCooldown,
-		streamIdle:      streamIdle,
+		store:               store,
+		search:              search,
+		now:                 now,
+		events:              opts.Events,
+		burner:              opts.Burner,
+		rotationWaitMax:     waitMax,
+		failureCooldown:     failureCooldown,
+		onRotationSucceeded: opts.OnRotationSucceeded,
+		streamIdle:          streamIdle,
 	}
 	if opts.ActiveIP != nil {
 		engine.currentLease = egress.Lease{IP: string(*opts.ActiveIP)}
@@ -483,6 +486,9 @@ func (e *Engine) run(ctx context.Context, j *job) {
 	}
 
 	e.finish(j, rot)
+	if rot.Status == domain.RotationStatusSucceeded && e.onRotationSucceeded != nil {
+		e.onRotationSucceeded()
+	}
 }
 
 func (e *Engine) setCurrent(j *job, rot domain.Rotation) {

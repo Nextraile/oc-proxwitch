@@ -8,7 +8,7 @@ WARP_WRAPPER_IMAGE = opencode-proxwitch/warp-rotating-proxy:$(WARP_WRAPPER_TAG)
 check-docs:
 	./scripts/check-docs.sh
 
-.PHONY: install dev-backend dev-frontend test lint lint-spec build generate check-warp warp-build warp-status warp-rotate
+.PHONY: install dev-backend dev-frontend test lint lint-spec build generate check-warp warp-build warp-status warp-rotate recycle-check
 install:
 	cd backend && go mod download
 	cd frontend && npm install
@@ -78,3 +78,38 @@ warp-rotate:
 		curl -fsS -X POST "http://127.0.0.1:$${WARP_PROXY_PORT:-40001}/_rotate"; \
 	fi
 	@echo
+recycle-check:
+	@set -eu; \
+	if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then \
+		compose_env=""; \
+		if [ -f .env ]; then compose_env="--env-file .env"; fi; \
+		if [ -n "$$(docker compose $$compose_env -f docker/docker-compose.yml ps -a -q backend 2>/dev/null)" ]; then \
+			if [ -n "$$(docker compose $$compose_env -f docker/docker-compose.yml ps --status running -q backend 2>/dev/null)" ]; then \
+				if docker compose $$compose_env -f docker/docker-compose.yml exec -T backend sh -c 'test -f /app/data/.recycle_requested'; then \
+					docker compose $$compose_env -f docker/docker-compose.yml exec -T backend sh -c 'rm -f /app/data/.recycle_requested'; \
+					docker compose $$compose_env -f docker/docker-compose.yml restart backend; \
+					echo "recycle-check: removed /app/data/.recycle_requested and restarted backend"; \
+				else \
+					echo "recycle-check: no recycle flag in running backend container"; \
+				fi; \
+			else \
+				if docker compose $$compose_env -f docker/docker-compose.yml run --rm --no-deps --entrypoint sh backend -c 'test -f /app/data/.recycle_requested'; then \
+					docker compose $$compose_env -f docker/docker-compose.yml run --rm --no-deps --entrypoint sh backend -c 'rm -f /app/data/.recycle_requested'; \
+					docker compose $$compose_env -f docker/docker-compose.yml up -d backend; \
+					echo "recycle-check: removed /app/data/.recycle_requested and started backend"; \
+				else \
+					echo "recycle-check: no recycle flag in exited backend container"; \
+				fi; \
+			fi; \
+			exit 0; \
+		fi; \
+	fi; \
+	cd backend; \
+	db_path="$${ROTATOR_DB_PATH:-./data/rotator.db}"; \
+	flag_path="$$(dirname "$$db_path")/.recycle_requested"; \
+	if [ -f "$$flag_path" ]; then \
+		rm -f "$$flag_path"; \
+		echo "recycle-check: removed $$flag_path; restart the local backend if it exited"; \
+	else \
+		echo "recycle-check: no recycle flag at $$flag_path"; \
+	fi

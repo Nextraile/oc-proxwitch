@@ -76,8 +76,10 @@ func run() error {
 	}()
 	logger := apiLogger
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
 
 	db, err := sqlite.Open(cfg.DBPath)
 	if err != nil {
@@ -130,14 +132,43 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	engine, err := rotation.NewEngine(rotationRepo, searcher, rotation.EngineOptions{
+	var gatewayHandler *gateway.Gateway
+	var recycler *rotation.Recycler
+	engineOptions := rotation.EngineOptions{
 		Events:          eventBus,
 		Burner:          registry,
 		RotationWaitMax: cfg.RotationWaitMax,
 		FailureCooldown: cfg.FailureCooldown,
-	})
+	}
+	if cfg.AutoRecycleEnabled {
+		engineOptions.OnRotationSucceeded = func() {
+			if recycler != nil {
+				recycler.RecordSuccess()
+			}
+		}
+	}
+	engine, err := rotation.NewEngine(rotationRepo, searcher, engineOptions)
 	if err != nil {
 		return err
+	}
+	if cfg.AutoRecycleEnabled {
+		recycler, err = rotation.NewRecycler(rotation.RecyclerOptions{
+			Threshold: cfg.AutoRecycleThreshold,
+			FlagPath:  filepath.Join(filepath.Dir(cfg.DBPath), ".recycle_requested"),
+			Command:   cfg.AutoRecycleCommand,
+			Idle: func() bool {
+				if gatewayHandler == nil {
+					return false
+				}
+				return engine.ActiveStreams() == 0 &&
+					gatewayHandler.InFlight() == 0 &&
+					engine.CurrentRotationID() == ""
+			},
+			Shutdown: cancel,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := engine.Trigger(ctx, domain.TriggerReactive); err != nil {
 		logger.Warn("startup rotation trigger failed", "error", err)
@@ -166,7 +197,7 @@ func run() error {
 	if cfg.ModelDiscoveryEnabled {
 		modelCatalog = gateway.NewSQLModelCatalogStore(db)
 	}
-	gatewayHandler, err := gateway.New(engine, gateway.Options{
+	gatewayHandler, err = gateway.New(engine, gateway.Options{
 		Upstream: gateway.UpstreamOptions{
 			BaseURL:       cfg.OpenCodeUpstreamURL,
 			AnthropicURL:  cfg.OpenCodeAnthropicURL,
@@ -210,6 +241,13 @@ func run() error {
 			return err
 		}
 		go discoveryWorker.Run(ctx)
+	}
+	if recycler != nil {
+		go func() {
+			if err := recycler.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Warn("recycle failed", "error", err)
+			}
+		}()
 	}
 	statusHandler := handler.NewStatusHandler(statusBuilder)
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})

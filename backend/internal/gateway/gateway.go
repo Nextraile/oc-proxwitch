@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"rotator/backend/internal/domain"
@@ -64,6 +65,7 @@ type Gateway struct {
 	opts      Options
 	metrics   *metrics.Metrics
 	logger    *slog.Logger
+	inFlight  atomic.Int64
 }
 
 // New creates a gateway. Call Register or Handler to mount it.
@@ -139,8 +141,15 @@ func (g *Gateway) Handler() http.Handler {
 	return g
 }
 
+// InFlight returns the number of gateway requests currently being served.
+func (g *Gateway) InFlight() int32 {
+	return int32(g.inFlight.Load())
+}
+
 // ServeHTTP implements the /v1/* wildcard data plane.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.inFlight.Add(1)
+	defer g.inFlight.Add(-1)
 	start := time.Now()
 	tracker := &statusRecorder{ResponseWriter: w}
 	defer func() {
