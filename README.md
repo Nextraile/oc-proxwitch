@@ -66,7 +66,7 @@ make warp-build && docker compose --env-file .env -f docker/docker-compose.yml -
 `opencode-proxwitch/warp-rotating-proxy:v0.2.5` (`pull_policy: never`), publishing
 `127.0.0.1:${WARP_PROXY_PORT:-40001}` to fixed port 40001 and needing
 `/dev/net/tun` plus `NET_ADMIN` (Windows 11: Docker Desktop WSL2). Entrypoint
-checks wrapper health, else falls back WARP → manual proxy → clear error.
+checks wrapper health (`WARP_CHECK_RETRIES`, default 30), else falls back WARP → manual proxy → clear error.
 `WARP_ROTATE_MODE=static` fails fast after one lease instead of rotating (R11);
 CLI/TUN requires `EGRESS_MODE=tun` (default `proxy` refuses direct egress with
 502, no burn). Compose mounts `data/` at `/app/manual-data`
@@ -79,7 +79,7 @@ flat logs: `logs/backend/{api,gateway,rotation}.log`, `logs/frontend.log`.
 | :--- | :--- |
 | `make install` | Download Go modules and install frontend packages |
 | `make dev-backend` | Run backend on `ROTATOR_PORT`, loading repo-root `.env` |
-| `make dev-frontend` | Run Vite on `FRONTEND_PORT`, proxying `/api` to backend |
+| `make dev-frontend` | Run Vite on `FRONTEND_PORT`, proxying `/api`, `/health`, `/usage` to backend |
 | `make test` | Run backend Go tests and frontend Vitest suite |
 | `make build` | Build backend binary and frontend static assets |
 | `make lint` | Run backend golangci-lint and frontend ESLint/Prettier |
@@ -152,10 +152,10 @@ All runtime settings are environment variables; defaults mirror [`.env.example`]
 | `AUTO_RECYCLE_THRESHOLD` | `50` | Successful rotations before requesting recycle |
 | `AUTO_RECYCLE_COMMAND` | (empty) | Command run before clean recycle exit; standard image lacks Docker CLI/socket |
 
-Frontend dev/build also reads `VITE_API_PROXY_TARGET` (optional Vite `/api`
-proxy target; default `http://localhost:${ROTATOR_PORT}`) and `VITE_API_BASE_URL`
-(default empty using relative `/api`; Docker builds default it to
-`http://localhost:${ROTATOR_PORT}` unless set).
+Frontend dev/build also reads `VITE_API_PROXY_TARGET` (optional Vite proxy target
+for `/api`, `/health`, and `/usage`; default `http://localhost:${ROTATOR_PORT}`)
+and `VITE_API_BASE_URL` (default empty using relative `/api`; Docker builds
+default it to `http://localhost:${ROTATOR_PORT}` unless set).
 
 ## API and dashboard
 
@@ -173,7 +173,7 @@ R14; standalone health checks and OpenCode probes remain prohibited.
 
 ## Architecture and docs
 
-The Go backend exposes JSON:API/SSE, rotation, burn-list pool, WARP/manual egress adapters, SQLite storage, and observability. The Svelte 5/Vite TypeScript frontend consumes generated OpenAPI types, SSE events, and stores. The two units deploy separately with no `embed.FS`; dev uses the Vite `/api` proxy and production-style builds use `VITE_API_BASE_URL` plus backend CORS.
+The Go backend exposes JSON:API/SSE, rotation, burn-list pool, WARP/manual egress adapters, SQLite storage, and observability. The Svelte 5/Vite TypeScript frontend consumes generated OpenAPI types, SSE events, and stores. The two units deploy separately with no `embed.FS`; dev uses the Vite `/api`, `/health`, `/usage` proxy and production-style builds use `VITE_API_BASE_URL` plus backend CORS.
 
 - Documentation governance: [`docs/README.md`](docs/README.md)
 - Architecture: [`docs/spec/architecture/README.md`](docs/spec/architecture/README.md)
@@ -187,7 +187,7 @@ The Go backend exposes JSON:API/SSE, rotation, burn-list pool, WARP/manual egres
 ## Troubleshooting
 
 - **Port in use (`ROTATOR_PORT`/`FRONTEND_PORT`):** stop conflicting process; Vite uses `strictPort`; adjust port and optional `VITE_API_PROXY_TARGET`.
-- **Dashboard cannot reach backend:** local Vite derives `/api` target from `ROTATOR_PORT`; Docker builds derive `VITE_API_BASE_URL` from `ROTATOR_PORT`. For separate origins add dashboard origin to `CORS_ALLOWED_ORIGINS`.
+- **Dashboard cannot reach backend:** local Vite derives proxy targets from `ROTATOR_PORT`; Docker builds derive `VITE_API_BASE_URL` from `ROTATOR_PORT`. For separate origins add dashboard origin to `CORS_ALLOWED_ORIGINS`.
 - **Docker unhealthy:** run from repo root with `--env-file .env` when present; check `docker info`, `docker compose logs -f`, port conflicts. Data persists in `rotator-data`.
 - **`warp-cli` missing or rotation fails:** run `make warp-build` with `--profile warp`, put `warp-cli` on `PATH` with `WARP_ROTATE_COMMAND` and `EGRESS_MODE=tun`, or use manual proxies.
 - **Recycle in Compose:** check `/app/data/.recycle_requested` via `make recycle-check`; standard image lacks Docker CLI/socket for `AUTO_RECYCLE_COMMAND`.

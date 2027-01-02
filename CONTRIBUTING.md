@@ -21,7 +21,7 @@ make install        # go mod download + npm install
 
 ```bash
 make dev-backend    # :8787
-make dev-frontend   # :5173, proxies /api to :8787
+make dev-frontend   # :5173, proxies /api, /health, /usage :8787
 ```
 
 Or with Docker:

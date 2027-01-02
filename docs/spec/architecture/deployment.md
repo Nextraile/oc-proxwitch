@@ -5,7 +5,7 @@
 | Backend port | `8787` |
 | Frontend dev port | `5173` |
 | Frontend production | Static build served by its own server |
-| Dev communication | Vite proxy `/api` → `http://localhost:8787` (no CORS needed) |
+| Dev communication | Vite proxy `/api`, `/health`, `/usage` → `http://localhost:8787` (no CORS needed) |
 | Production communication | Frontend `VITE_API_BASE_URL` → backend URL |
 | CORS | Backend middleware, `CORS_ALLOWED_ORIGINS` comma-separated |
 | No `embed.FS` | Frontend not bundled into Go binary |
@@ -180,10 +180,12 @@ validator and are not JSON:API resources or `api/openapi.yaml` changes.
 - **Model discovery (T36):** periodic cache population of `model_catalog`;
   contract, cache serving, `/v1/models/{id}` cache-miss pass-through, and
   disable/empty fallbacks are in the [upstream contract](./upstream-contract.md#model-list).
-- **Diagnostics/usage panels (T33/T37):** dashboard polls `/health/egress` and
-  `/health/ready` every 5s and refreshes on SSE `ip.activated`; host IP comes
-  from `window.location.hostname`, egress IP from `/health/egress.active_ip`.
-  Usage panel polls `/usage` every 5s. 503 renders degraded state quietly.
+- **Diagnostics/usage panels (T33/T37):** dashboard polls `/health/egress`,
+  `/health/ready`, and `/api/v1/status` every 5s and refreshes on SSE
+  `ip.activated`; host IP comes from `window.location.hostname`, egress IP from
+  `/health/egress.active_ip`, and `searching` from `/api/v1/status`. Health
+  endpoints may return 503 and render degraded state quietly. Usage panel polls
+  `/usage` every 5s; non-OK renders an inline error without console errors.
 - **Experimental recycle (T38):** `AUTO_RECYCLE_ENABLED=false` by default.
   When enabled, after `AUTO_RECYCLE_THRESHOLD` successful rotations and while
   idle (no streams/in-flight/rotation), the backend writes

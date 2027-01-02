@@ -10,12 +10,9 @@ This document records the upstream contract; it is not a business rule (see [`..
 | `OPENCODE_ANTHROPIC_URL` | `https://opencode.ai/inference/anthropic/v1/messages` |
 | `OPENCODE_MODELS_URL` | `https://opencode.ai/inference/v1/models` |
 | `OPENCODE_API_KEY` | `public` |
-| `STREAM_TIMEOUT` | `600` seconds |
-| `OPENCODE_CLIENT_CHANNEL` | `latest` |
 | `OPENCODE_CLIENT_VERSION` | `2.6.7`; env override wins over request headers (`x-opencode-version`, `User-Agent`); D2 |
-| `OPENCODE_CLIENT_NAME` | `cli` |
-| `OPENCODE_FREE_WORKSPACE` | `/workspace` |
 | `OPENCODE_DEFAULT_MODEL` | `big-pickle`; probe fallback only, client request bodies are not rewritten; D5/R20 |
+| `GATEWAY_UPSTREAM_TIMEOUT_MS` | `120000`; non-streaming upstream timeout; streaming uses internal `defaultStreamTimeout` (`600` seconds, not an env var) |
 
 See [Live verification](#live-verification) for the `-tags live` procedure and recorded result status.
 
@@ -37,7 +34,7 @@ See [Live verification](#live-verification) for the `-tags live` procedure and r
 
 Auth: incoming client credentials are never forwarded. Upstream authentication uses `Authorization: Bearer public`; `/v1/messages` additionally sends `x-api-key: public`.
 
-Request bodies are capped at `MAX_BODY_BYTES = 2_000_000`; larger bodies return `413`.
+Request body buffering and overflow follow R21 (`backend/internal/gateway/body.go`); no `413`/oversized rejection path exists.
 
 ### Model List
 
@@ -71,9 +68,9 @@ Version selection precedence: `OPENCODE_CLIENT_VERSION` env override, then valid
 | :--- | :--- |
 | `Authorization` | `Bearer public` |
 | `Content-Type` | `application/json` |
-| `User-Agent` | `opencode/<OPENCODE_CLIENT_CHANNEL>/<version>/<OPENCODE_CLIENT_NAME>`, defaults `opencode/latest/2.6.7/cli` |
+| `User-Agent` | `opencode/latest/<version>/cli` (channel/name are internal constants, not env); defaults `opencode/latest/2.6.7/cli` |
 | `b3`, `traceparent` | Preserved valid pair or minted pair |
-| `x-opencode-client` | `OPENCODE_CLIENT_NAME` (`cli`) |
+| `x-opencode-client` | fixed `cli` (internal constant) |
 | `x-opencode-project` | Validated project or `global` |
 | `x-opencode-session` | Affinity/root session (defaults own session) |
 | `x-opencode-session-id` | Own session (defaults affinity/fallback/generated) |
@@ -131,7 +128,7 @@ Minted session ids follow `ses_<12 hex time chars><14 base62 chars>`.
 | `>= 2.0.0` and `< 2.1.3` | `bun-1.4.2` |
 | `>= 2.1.3` and future versions | `bun-1.4.4` |
 
-Invalid or missing input falls back to the `2.6.7` version default (selecting `bun-1.4.4`); if that is also not a valid semver, the selector returns `bun-1.4.4`. Upstream `426` retries once with the User-Agent minor version bumped (e.g. `1.15.4` to `1.16.0`), reselecting the profile.
+Invalid or missing input falls back to the `2.6.7` version default (selecting `bun-1.4.4`); if that is also not a valid semver, the selector returns `bun-1.4.4`.
 
 ### Implementation Direction
 
@@ -139,16 +136,13 @@ The Go implementation uses `bogdanfinn/tls-client` with custom profiles built fr
 
 ## Streaming and SSE Behavior
 
-- Route bodies must be valid JSON objects up to `MAX_BODY_BYTES = 2_000_000`; invalid/oversized requests fail before forwarding.
-- `client_wants_stream` is read from `payload.get("stream", False)`. Free-tier shaping mutates all endpoints to `stream: true`; chat also sets `stream_options.include_usage = true`; `forward_upstream_request` forces `payload["stream"] = True`.
-- Upstream POST uses one fresh session per request/attempt, `stream=True`, `timeout=STREAM_TIMEOUT` default 600s.
-- When the client requested streaming, the response is `StreamingResponse` with `media_type="text/event-stream"` and headers `Cache-Control: no-cache`, `X-Accel-Buffering: no`, `Connection: keep-alive`.
-- Before sending stream headers, the proxy peeks up to four opening SSE lines (skipping leading blank lines, stopping at the first blank line). A first-frame error is converted to an HTTP error response; immediate EOF or stream error returns `502`.
-- Forwarding reassembles multi-line events with `_SseFramer`: lines buffered until a blank line, emitted as `b"\n".join(lines) + b"\n\n"`, with a final flush at EOF.
-- Blocking stream line reads run on a dedicated `ThreadPoolExecutor` sized by `STREAM_READ_WORKERS` (default `8`, clamped `1..64`).
-- When the client did not request streaming, the proxy consumes the upstream stream through endpoint-specific collectors and returns a single JSON `200` response.
-- A stream lease with TTL `STREAM_TIMEOUT + 60` is acquired before peeking and renewed every 30s while streaming; it is released when the stream ends.
-- Retry/refresh behavior defined here is limited compared with the project's rules: one `429` quota rotation retry and one `426` version-bump retry; upstream error statuses are mapped through `upstream_status_response` with safe diagnostic headers.
+- Client request bodies are never rewritten: no forced `stream: true`, no `stream_options.include_usage` injection, and no free-tier shaping. The gateway reads `model`/`stream` from the body for probing and routing then forwards the original bytes.
+- Body buffering (`backend/internal/gateway/body.go`, R21): when `Content-Length` is known and exceeds `GATEWAY_MAX_RETRY_BODY_BYTES` (default `10485760`), the gateway reads up to a 64 KiB prefix (`overflowPrefixLimit`) and streams the remainder via `MultiReader(prefix, body)`, preserving `Content-Length`. For unknown/chunked lengths or bodies not known-over-limit, it buffers through `LimitReader(body, maxBytes+1)`; if buffered bytes exceed `maxBytes`, it keeps the `maxBytes+1` bytes in `prefix` and streams the remainder via `MultiReader(data, body)` with `contentLength=0` and `overflow=true`, otherwise it buffers for retry/replay.
+- Upstream requests reuse a cached Go TLS client keyed by lease IP, dialer function, and TLS profile; a new client is created when the key changes and the previous client's idle connections are closed (`forward.go`). Non-streaming requests use `GATEWAY_UPSTREAM_TIMEOUT_MS` (default `120000`); streaming requests use internal `defaultStreamTimeout` (`600` seconds).
+- When streaming is requested and the upstream response is SSE, the gateway peeks 1 byte (so pre-header failures can be retried), sets `Cache-Control: no-cache`, `X-Accel-Buffering: no`, and `Connection: keep-alive`, then copies raw response chunks (32 KiB buffer) unchanged and flushes each chunk (`stream.go`).
+- Non-streaming responses read the full upstream body (`retry.go`), copy success headers, and return it unchanged; usage is parsed best-effort.
+- SSE tracking uses `StreamStarted()`/`StreamFinished()` on the rotation engine (R3); there is no stream-lease TTL or 30-second lease renewal.
+- Retry behavior follows R19 (bounded candidate attempts), R20 (probe-first for large bodies), and R16 (same-lease timeout backoff); upstream error statuses pass through with safe diagnostic headers (`SAFE_UPSTREAM_HEADERS`).
 
 ## Trace verification (R14 exception)
 
