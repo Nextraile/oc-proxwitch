@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/svelte';
-import { get } from 'svelte/store';
+import { tick } from 'svelte';
+import { get, type Writable } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import Page from './+page.svelte';
+import { defaultEventStream, streamError } from '../lib/sse/events';
 import { burnedIPs } from '../lib/stores/burn';
 import { diagnostics } from '../lib/stores/diagnostics';
 import { rotations } from '../lib/stores/rotations';
@@ -119,5 +121,38 @@ describe('dashboard page', () => {
     expect(screen.getByText('manual')).toBeInTheDocument();
     expect(screen.getByText('15s')).toBeInTheDocument();
     expect(get(status).activeIp).toBe('203.0.113.10');
+  });
+
+  test('renders stream errors visibly while preserving dashboard panels', async () => {
+    vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(diagnostics, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
+    vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(usage, 'start').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'stop').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'cancel').mockImplementation(() => undefined);
+    vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
+    const errorStore = streamError as unknown as Writable<string | null>;
+    errorStore.set(null);
+
+    const { unmount } = render(Page);
+    errorStore.set('stream lost');
+    await tick();
+
+    expect(screen.getByRole('heading', { name: 'IP Rotator' })).toBeInTheDocument();
+    expect(screen.getByText('No active IP yet')).toBeInTheDocument();
+    expect(screen.getByText('No burned IPs')).toBeInTheDocument();
+    expect(screen.getByText('No rotations yet')).toBeInTheDocument();
+    expect(screen.getByText('No token usage yet')).toBeInTheDocument();
+    const alerts = screen.getAllByRole('alert');
+    expect(
+      alerts.some((alert) => alert.textContent?.includes('Live updates interrupted: stream lost')),
+    ).toBe(true);
+
+    unmount();
+    errorStore.set(null);
   });
 });

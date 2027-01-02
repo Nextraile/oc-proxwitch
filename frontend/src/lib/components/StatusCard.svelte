@@ -45,9 +45,6 @@
       <span class="stage-label">Upstream</span>
       <span class="stage-value" translate="no">OpenCode</span>
     </li>
-    {#if $status.searching}
-      <span class="rail-pulse" aria-hidden="true"></span>
-    {/if}
   </ol>
 
   <dl class="status-meta">
@@ -154,7 +151,8 @@
     line-height: 1.4;
   }
 
-  .rail-pulse {
+  .route-rail.searching::after {
+    content: '';
     position: absolute;
     bottom: 0;
     left: 0;
@@ -227,7 +225,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .rail-pulse {
+    .route-rail.searching::after {
       animation: none;
       opacity: 0.75;
       transform: translateX(0);
