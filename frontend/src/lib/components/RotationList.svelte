@@ -30,23 +30,25 @@
           <dl>
             <div>
               <dt>ID</dt>
-              <dd>{item.id}</dd>
+              <dd class="data" translate="no">{item.id}</dd>
             </div>
             {#if item.activeIpBefore}
               <div>
                 <dt>Previous IP</dt>
-                <dd>{item.activeIpBefore}</dd>
+                <dd class="data" translate="no">{item.activeIpBefore}</dd>
               </div>
             {/if}
             {#if item.activeIpAfter}
               <div>
                 <dt>New IP</dt>
-                <dd>{item.activeIpAfter}</dd>
+                <dd class="data" translate="no">{item.activeIpAfter}</dd>
               </div>
             {/if}
             <div>
               <dt>Started</dt>
-              <dd><time datetime={item.startedAt}>{item.startedAt}</time></dd>
+              <dd class="data" translate="no">
+                <time datetime={item.startedAt}>{item.startedAt}</time>
+              </dd>
             </div>
             {#if item.note}
               <div>
@@ -66,14 +68,18 @@
 
 <style>
   .rotation-list {
-    border: 1px solid #334155;
-    border-radius: 0.75rem;
-    padding: 1rem;
+    min-width: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: var(--panel);
+    padding: 1.25rem;
   }
 
   h2 {
     margin: 0;
-    font-size: 1.125rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+    text-wrap: balance;
   }
 
   .items {
@@ -81,13 +87,26 @@
     gap: 0.75rem;
     list-style: none;
     margin: 1rem 0 0;
-    padding: 0;
+    padding: 0 0 0 1.25rem;
+    border-left: 2px solid var(--line-strong);
   }
 
   li {
-    border: 1px solid #334155;
-    border-radius: 0.5rem;
-    padding: 0.75rem;
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--field-deep);
+    padding: 0.85rem;
+  }
+
+  li::before {
+    content: '';
+    position: absolute;
+    top: 1.05rem;
+    left: calc(-1.25rem - 5px);
+    width: 0.5rem;
+    height: 0.5rem;
+    background: var(--amber);
   }
 
   .summary {
@@ -99,10 +118,26 @@
   }
 
   .status {
-    border: 1px solid #475569;
-    border-radius: 999px;
-    padding: 0.125rem 0.5rem;
-    text-transform: capitalize;
+    border: 1px solid var(--line-strong);
+    border-radius: 0;
+    color: var(--mist);
+    font-family: var(--font-data);
+    font-size: 0.75rem;
+    padding: 0.15rem 0.45rem;
+  }
+
+  .status[data-status='searching'] {
+    border-color: var(--amber);
+    color: var(--amber);
+  }
+
+  .status[data-status='failed'] {
+    border-color: var(--coral);
+    color: var(--coral);
+  }
+
+  .status[data-status='succeeded'] {
+    border-color: color-mix(in srgb, var(--mist) 50%, transparent);
   }
 
   dl {
@@ -113,10 +148,9 @@
   }
 
   dt {
-    color: #94a3b8;
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    color: var(--haze);
+    font-size: 0.8125rem;
+    font-weight: 600;
   }
 
   dd {
@@ -125,16 +159,22 @@
     font-size: 0.875rem;
   }
 
+  .data {
+    font-family: var(--font-data);
+    font-variant-numeric: tabular-nums;
+  }
+
   .error {
-    color: #fca5a5;
+    color: var(--coral);
     margin: 0.5rem 0 0;
   }
 
   .empty {
-    color: #94a3b8;
+    color: var(--haze);
   }
 
   [role='status'] {
+    color: var(--amber);
     margin: 0.75rem 0 0;
   }
 </style>

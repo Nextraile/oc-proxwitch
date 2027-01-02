@@ -68,35 +68,50 @@
   }
 
   button {
-    border: 1px solid #475569;
-    border-radius: 0.375rem;
-    background: #1e293b;
-    color: inherit;
+    min-height: 2.75rem;
+    touch-action: manipulation;
+    border: 1px solid var(--amber);
+    border-radius: 0;
+    background: var(--amber);
+    color: var(--ink);
     cursor: pointer;
     font: inherit;
-    padding: 0.5rem 0.875rem;
+    font-weight: 600;
+    padding: 0.55rem 1rem;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease,
+      transform 120ms ease;
   }
 
   button:hover:not(:disabled) {
-    background: #334155;
+    background: color-mix(in srgb, var(--amber) 82%, var(--mist));
+    border-color: color-mix(in srgb, var(--amber) 82%, var(--mist));
+  }
+
+  button:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   button:focus-visible {
-    outline: 2px solid #38bdf8;
+    outline: 2px solid var(--amber);
     outline-offset: 2px;
   }
 
   button:disabled {
     cursor: not-allowed;
-    opacity: 0.6;
+    opacity: 0.55;
   }
 
   .danger {
-    border-color: #991b1b;
-    background: #7f1d1d;
+    border-color: var(--coral);
+    background: var(--coral);
+    color: var(--ink);
   }
 
   .danger:hover:not(:disabled) {
-    background: #991b1b;
+    background: color-mix(in srgb, var(--coral) 82%, var(--mist));
+    border-color: color-mix(in srgb, var(--coral) 82%, var(--mist));
   }
 </style>
