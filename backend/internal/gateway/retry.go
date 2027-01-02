@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
@@ -113,6 +114,7 @@ func (g *Gateway) handle(
 	body *requestBody,
 	model string,
 	streamRequested bool,
+	start time.Time,
 ) {
 	attempts := 0
 	for {
@@ -233,7 +235,7 @@ func (g *Gateway) handle(
 				started, streamErr := func() (bool, error) {
 					defer cancel()
 					defer func() { _ = resp.Body.Close() }()
-					return g.streamResponse(ctx, w, resp, lease, plan)
+					return g.streamResponse(ctx, w, resp, lease, plan, start)
 				}()
 				if !started {
 					if errors.Is(streamErr, io.EOF) {
@@ -267,6 +269,11 @@ func (g *Gateway) handle(
 			w.WriteHeader(resp.StatusCode)
 			if len(payload) > 0 {
 				_, _ = w.Write(payload)
+			}
+			if usage, ok := parseUsageOpenAI(payload); ok {
+				g.recordUsage(ctx, lease.IP, plan.Path, model, usage, time.Since(start))
+			} else {
+				g.logger.DebugContext(ctx, "gateway response has no usage", "endpoint", plan.Path)
 			}
 			if attempts > 0 {
 				g.metrics.IncGatewayRetry(metrics.GatewayRetrySuccess)

@@ -71,6 +71,10 @@ const (
 	GatewayProbeUpstream = "upstream_error"
 	GatewayWaitCompleted = "completed"
 	GatewayWaitTimeout   = "timeout"
+
+	GatewayTokenPrompt     = "prompt"
+	GatewayTokenCompletion = "completion"
+	GatewayTokenTotal      = "total"
 )
 
 var (
@@ -79,8 +83,19 @@ var (
 		GatewayProbeOK, GatewayProbeQuota, GatewayProbeConnFail,
 		GatewayProbeTimeout, GatewayProbeUpstream,
 	}
-	gatewayWaitOutcomes = []string{GatewayWaitCompleted, GatewayWaitTimeout}
+	gatewayWaitOutcomes    = []string{GatewayWaitCompleted, GatewayWaitTimeout}
+	gatewayTokenDirections = []string{
+		GatewayTokenPrompt, GatewayTokenCompletion, GatewayTokenTotal,
+	}
+	gatewayTokenBuckets = []float64{100, 500, 1000, 5000, 10000, 50000, 100000, 500000}
 )
+
+type tokenHistogram struct {
+	buckets  []uint64
+	infCount uint64
+	sum      uint64
+	count    uint64
+}
 
 type gatewayRequestKey struct {
 	endpoint string
@@ -100,6 +115,8 @@ type Metrics struct {
 	gatewayProbes         map[string]uint64
 	gatewayRotationWaits  map[string]uint64
 	gatewayUpstreamErrors map[string]uint64
+	gatewayTokens         map[string]uint64
+	gatewayTokenHist      map[string]*tokenHistogram
 }
 
 // New creates a Metrics collector set.
@@ -242,6 +259,47 @@ func (m *Metrics) IncGatewayUpstreamError(statusClass string) {
 	m.mu.Unlock()
 }
 
+// RecordGatewayTokens records observed token usage and a per-model histogram observation.
+func (m *Metrics) RecordGatewayTokens(model string, prompt, completion, total int) {
+	if prompt < 0 {
+		prompt = 0
+	}
+	if completion < 0 {
+		completion = 0
+	}
+	if total < 0 {
+		total = 0
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.gatewayTokens == nil {
+		m.gatewayTokens = make(map[string]uint64)
+	}
+	m.gatewayTokens[GatewayTokenPrompt] += uint64(prompt)
+	m.gatewayTokens[GatewayTokenCompletion] += uint64(completion)
+	m.gatewayTokens[GatewayTokenTotal] += uint64(total)
+	if m.gatewayTokenHist == nil {
+		m.gatewayTokenHist = make(map[string]*tokenHistogram)
+	}
+	hist := m.gatewayTokenHist[model]
+	if hist == nil {
+		hist = &tokenHistogram{buckets: make([]uint64, len(gatewayTokenBuckets))}
+		m.gatewayTokenHist[model] = hist
+	}
+	value := float64(total)
+	for i, bound := range gatewayTokenBuckets {
+		if value <= bound {
+			hist.buckets[i]++
+		}
+	}
+	hist.infCount++
+	hist.sum += uint64(total)
+	hist.count++
+}
+
 func containsString(values []string, value string) bool {
 	for _, candidate := range values {
 		if candidate == value {
@@ -360,6 +418,32 @@ func (m *Metrics) writeGatewayMetrics(b *strings.Builder) {
 		b.WriteString("# TYPE gateway_upstream_errors_total counter\n")
 		for _, class := range classes {
 			fmt.Fprintf(b, "gateway_upstream_errors_total{status_class=%q} %d\n", class, m.gatewayUpstreamErrors[class])
+		}
+	}
+	if len(m.gatewayTokens) > 0 {
+		b.WriteString("# HELP gateway_tokens_total Token usage observed by the gateway, by direction.\n")
+		b.WriteString("# TYPE gateway_tokens_total counter\n")
+		for _, direction := range gatewayTokenDirections {
+			fmt.Fprintf(b, "gateway_tokens_total{direction=%q} %d\n", direction, m.gatewayTokens[direction])
+		}
+	}
+	if len(m.gatewayTokenHist) > 0 {
+		models := make([]string, 0, len(m.gatewayTokenHist))
+		for model := range m.gatewayTokenHist {
+			models = append(models, model)
+		}
+		sort.Strings(models)
+		b.WriteString("# HELP gateway_requests_tokens_histogram Request total tokens observed by the gateway, by model.\n")
+		b.WriteString("# TYPE gateway_requests_tokens_histogram histogram\n")
+		for _, model := range models {
+			hist := m.gatewayTokenHist[model]
+			for i, bound := range gatewayTokenBuckets {
+				le := strconv.FormatFloat(bound, 'f', -1, 64)
+				fmt.Fprintf(b, "gateway_requests_tokens_histogram_bucket{model=%q,le=%q} %d\n", model, le, hist.buckets[i])
+			}
+			fmt.Fprintf(b, "gateway_requests_tokens_histogram_bucket{model=%q,le=\"+Inf\"} %d\n", model, hist.infCount)
+			fmt.Fprintf(b, "gateway_requests_tokens_histogram_sum{model=%q} %d\n", model, hist.sum)
+			fmt.Fprintf(b, "gateway_requests_tokens_histogram_count{model=%q} %d\n", model, hist.count)
 		}
 	}
 }

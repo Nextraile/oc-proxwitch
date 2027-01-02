@@ -39,6 +39,7 @@ type Options struct {
 
 	ModelDiscoveryEnabled bool
 	ModelCatalog          ModelCatalogStore
+	UsageStore            UsageStore
 
 	MaxRetries          int
 	ProbeThresholdBytes int64
@@ -175,7 +176,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		streamRequested = true
 	}
 	plan.Model = model
-	g.handle(r.Context(), tracker, plan, body, model, streamRequested)
+	g.handle(r.Context(), tracker, plan, body, model, streamRequested, start)
 }
 
 type statusRecorder struct {
