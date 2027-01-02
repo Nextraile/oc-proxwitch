@@ -7,6 +7,7 @@ import { burnedIPs } from '../lib/stores/burn';
 import { diagnostics } from '../lib/stores/diagnostics';
 import { rotations } from '../lib/stores/rotations';
 import { status } from '../lib/stores/status';
+import { usage } from '../lib/stores/usage';
 
 function resetStores() {
   status.set({
@@ -34,12 +35,28 @@ function resetStores() {
     loading: false,
     error: null,
   });
+  usage.set({
+    windowSeconds: 0,
+    generatedAt: null,
+    today: { promptTokens: 0, completionTokens: 0, totalTokens: 0, requests: 0 },
+    byModel: [],
+    recent: { windowSeconds: 0, totalTokens: 0, requests: 0, tokensPerSecond: 0 },
+    loading: false,
+    error: null,
+  });
 }
 
 function mockDiagnostics() {
   vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
   vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
   return vi.spyOn(diagnostics, 'refresh').mockResolvedValue(undefined);
+}
+
+function mockUsage() {
+  vi.spyOn(usage, 'start').mockImplementation(() => undefined);
+  vi.spyOn(usage, 'stop').mockImplementation(() => undefined);
+  vi.spyOn(usage, 'cancel').mockImplementation(() => undefined);
+  return vi.spyOn(usage, 'refresh').mockResolvedValue(undefined);
 }
 
 beforeEach(() => resetStores());
@@ -54,6 +71,7 @@ describe('dashboard page', () => {
     const refreshBurns = vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
     const refreshRotations = vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
     const refreshDiagnostics = mockDiagnostics();
+    const refreshUsage = mockUsage();
     const disconnect = vi.fn();
     const connect = vi.spyOn(defaultEventStream, 'connect').mockReturnValue(disconnect);
 
@@ -65,6 +83,7 @@ describe('dashboard page', () => {
     const burnHeading = screen.getByRole('heading', { name: 'Burned IPs' });
     const rotationHeading = screen.getByRole('heading', { name: 'Recent rotations' });
     const diagnosticsHeading = screen.getByRole('heading', { name: 'Diagnostics' });
+    const usageHeading = screen.getByRole('heading', { name: 'Usage' });
     expect(statusHeading.compareDocumentPosition(burnHeading)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
@@ -74,13 +93,18 @@ describe('dashboard page', () => {
     expect(rotationHeading.compareDocumentPosition(diagnosticsHeading)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+    expect(diagnosticsHeading.compareDocumentPosition(usageHeading)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(screen.getByText('No active IP yet')).toBeInTheDocument();
     expect(screen.getByText('No burned IPs')).toBeInTheDocument();
     expect(screen.getByText('No rotations yet')).toBeInTheDocument();
+    expect(screen.getByText('No token usage yet')).toBeInTheDocument();
     expect(refreshStatus).toHaveBeenCalledTimes(1);
     expect(refreshBurns).toHaveBeenCalledTimes(1);
     expect(refreshRotations).toHaveBeenCalledTimes(1);
     expect(refreshDiagnostics).toHaveBeenCalledTimes(1);
+    expect(refreshUsage).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
@@ -89,6 +113,7 @@ describe('dashboard page', () => {
     const refreshBurns = vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
     const refreshRotations = vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
     const refreshDiagnostics = mockDiagnostics();
+    const refreshUsage = mockUsage();
     let options: EventStreamOptions | undefined;
     const disconnect = vi.fn();
     vi.spyOn(defaultEventStream, 'connect').mockImplementation((connectOptions) => {
@@ -105,6 +130,7 @@ describe('dashboard page', () => {
     expect(refreshBurns).toHaveBeenCalledTimes(2);
     expect(refreshRotations).toHaveBeenCalledTimes(2);
     expect(refreshDiagnostics).toHaveBeenCalledTimes(2);
+    expect(refreshUsage).toHaveBeenCalledTimes(2);
     unmount();
     expect(disconnect).toHaveBeenCalledTimes(1);
   });
@@ -114,6 +140,7 @@ describe('dashboard page', () => {
     vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
     vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
     mockDiagnostics();
+    mockUsage();
     vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
     status.update((state) => ({ ...state, error: 'Failed to fetch' }));
     render(Page);
@@ -126,6 +153,7 @@ describe('dashboard page', () => {
     vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
     vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
     mockDiagnostics();
+    mockUsage();
     vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
     status.update((state) => ({
       ...state,

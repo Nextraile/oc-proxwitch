@@ -12,3 +12,13 @@ export function formatDuration(totalSeconds: number): string {
   const remainingMinutes = minutes % 60;
   return `${hours}h ${remainingMinutes}m`;
 }
+
+export function formatTokensPerSecond(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return '0';
+  }
+  if (Number.isInteger(rate)) {
+    return `${rate}`;
+  }
+  return rate.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}

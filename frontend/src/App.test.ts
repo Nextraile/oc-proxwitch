@@ -6,6 +6,7 @@ import { burnedIPs } from './lib/stores/burn';
 import { diagnostics } from './lib/stores/diagnostics';
 import { rotations } from './lib/stores/rotations';
 import { status } from './lib/stores/status';
+import { usage } from './lib/stores/usage';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -19,6 +20,10 @@ describe('App', () => {
     vi.spyOn(diagnostics, 'refresh').mockResolvedValue(undefined);
     vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
     vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(usage, 'start').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'stop').mockImplementation(() => undefined);
+    vi.spyOn(usage, 'cancel').mockImplementation(() => undefined);
     vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
 
     render(App);
@@ -28,5 +33,6 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Burned IPs' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Recent rotations' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Diagnostics' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Usage' })).toBeInTheDocument();
   });
 });

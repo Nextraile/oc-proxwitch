@@ -4,14 +4,18 @@
   import Diagnostics from '../lib/components/Diagnostics.svelte';
   import RotationList from '../lib/components/RotationList.svelte';
   import StatusCard from '../lib/components/StatusCard.svelte';
+  import Usage from '../lib/components/Usage.svelte';
   import { defaultEventStream } from '../lib/sse/events';
   import { burnedIPs } from '../lib/stores/burn';
   import { diagnostics } from '../lib/stores/diagnostics';
   import { rotations } from '../lib/stores/rotations';
   import { status } from '../lib/stores/status';
+  import { usage } from '../lib/stores/usage';
 
   let backendIssue = $derived(
-    Boolean($status.error || $burnedIPs.error || $rotations.error || $diagnostics.error),
+    Boolean(
+      $status.error || $burnedIPs.error || $rotations.error || $diagnostics.error || $usage.error,
+    ),
   );
 
   async function refreshAll(): Promise<void> {
@@ -20,6 +24,7 @@
       burnedIPs.refresh(),
       rotations.refresh(),
       diagnostics.refresh(),
+      usage.refresh(),
     ]);
   }
 
@@ -51,6 +56,7 @@
     <BurnTable />
     <RotationList />
     <Diagnostics />
+    <Usage />
   </main>
 </div>
 
