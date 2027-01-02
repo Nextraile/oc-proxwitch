@@ -1070,3 +1070,68 @@ func TestControlProviderParentContextCancellationNotRetryable(t *testing.T) {
 		})
 	}
 }
+
+func TestControlProviderHealth_A5(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{name: "healthy", status: wrapperStatusJSON(true, false, "203.0.113.5"), want: true},
+		{name: "not connected", status: wrapperStatusJSON(false, false, "203.0.113.5"), want: false},
+		{name: "rotating", status: wrapperStatusJSON(true, true, "203.0.113.5"), want: false},
+		{name: "missing ip", status: wrapperStatusJSON(true, false, ""), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, observed := newControlTestServer(t, []string{tc.status}, http.StatusOK, `{}`)
+			provider := newControlTestProvider(server, "", 15*time.Second)
+			if got := provider.Health(context.Background()); got != tc.want {
+				t.Fatalf("Health() = %t, want %t", got, tc.want)
+			}
+			assertControlRequestSequence(t, observed(), []string{"GET /_status"})
+		})
+	}
+	invalid := NewControlProvider(ControlOptions{})
+	if invalid.Health(context.Background()) {
+		t.Fatal("Health() = true for invalid control provider, want false")
+	}
+}
+
+func TestStaticProxyProviderHealth_A5(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	provider := NewStaticProxy("socks5://"+listener.Addr().String(), func(context.Context, func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		return "203.0.113.5", nil
+	})
+	if !provider.Health(context.Background()) {
+		t.Fatal("Health() = false for listening static proxy, want true")
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatalf("listener.Close() error = %v", err)
+	}
+	if provider.Health(context.Background()) {
+		t.Fatal("Health() = true for closed static proxy, want false")
+	}
+	invalid := NewStaticProxy("", nil)
+	if invalid.Health(context.Background()) {
+		t.Fatal("Health() = true for empty static proxy, want false")
+	}
+}
+
+func TestWarpCLIProviderHealth_A5(t *testing.T) {
+	provider := New("echo rotate", func(context.Context) (string, error) { return "203.0.113.5", nil })
+	if !provider.Health(context.Background()) {
+		t.Fatal("Health() = false for configured CLI provider, want true")
+	}
+	if New("", nil).Health(context.Background()) {
+		t.Fatal("Health() = true for unconfigured CLI provider, want false")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if provider.Health(ctx) {
+		t.Fatal("Health() = true with canceled context, want false")
+	}
+}

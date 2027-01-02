@@ -24,6 +24,11 @@ type Provider interface {
 	Acquire(ctx context.Context) (Lease, error)
 }
 
+// HealthChecker reports whether an egress provider is currently healthy.
+type HealthChecker interface {
+	Health(ctx context.Context) bool
+}
+
 // RetryableError marks an egress source failure that a caller may retry after
 // After. Err carries the underlying cause.
 type RetryableError struct {

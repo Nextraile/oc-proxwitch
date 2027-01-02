@@ -150,6 +150,23 @@ func startApp(t *testing.T, opts appOptions) *testApp {
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})
 	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
+	healthHandler := handler.NewHealthHandler(handler.HealthOptions{
+		Lease: func() handler.LeaseSnapshot {
+			snapshot := engine.LeaseStatus()
+			return handler.LeaseSnapshot{
+				IP:            snapshot.IP,
+				Source:        snapshot.Source,
+				AcquiredAt:    snapshot.AcquiredAt,
+				HasLease:      snapshot.HasLease,
+				HasDialer:     snapshot.HasDialer,
+				TraceChecked:  snapshot.TraceChecked,
+				TraceVerified: snapshot.TraceVerified,
+			}
+		},
+		ProviderHealthy: func(context.Context) bool { return true },
+		EgressSource:    "manual",
+		EgressMode:      "proxy",
+	})
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		t.Fatalf("sse.NewHub() error = %v", err)
@@ -157,17 +174,19 @@ func startApp(t *testing.T, opts appOptions) *testApp {
 	sseHandler := sse.NewHandler(hub, sse.HandlerOptions{})
 
 	server, err := api.NewServer("127.0.0.1:0", api.Routes{
-		GetStatus:      statusHandler.Get,
-		StreamEvents:   sseHandler.ServeHTTP,
-		ListBurnedIPs:  burnedHandler.List,
-		PurgeBurnedIPs: burnedHandler.DeleteAll,
-		GetBurnedIP:    burnedHandler.Get,
-		PurgeBurnedIP:  burnedHandler.Delete,
-		ListRotations:  rotationHandler.List,
-		CreateRotation: rotationHandler.Create,
-		GetRotation:    rotationHandler.Get,
-		GetMetrics:     metricsHandler.Metrics,
-		GetHealth:      metricsHandler.Health,
+		GetStatus:       statusHandler.Get,
+		StreamEvents:    sseHandler.ServeHTTP,
+		ListBurnedIPs:   burnedHandler.List,
+		PurgeBurnedIPs:  burnedHandler.DeleteAll,
+		GetBurnedIP:     burnedHandler.Get,
+		PurgeBurnedIP:   burnedHandler.Delete,
+		ListRotations:   rotationHandler.List,
+		CreateRotation:  rotationHandler.Create,
+		GetRotation:     rotationHandler.Get,
+		GetMetrics:      metricsHandler.Metrics,
+		GetHealth:       metricsHandler.Health,
+		GetHealthEgress: healthHandler.GetEgress,
+		GetHealthReady:  healthHandler.GetReady,
 	}, api.Options{
 		AllowedOrigins: []string{"http://localhost:5173"},
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),

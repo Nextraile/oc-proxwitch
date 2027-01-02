@@ -51,6 +51,17 @@ type EngineOptions struct {
 	FailureCooldown time.Duration
 }
 
+// LeaseSnapshot is a point-in-time view of the active egress lease.
+type LeaseSnapshot struct {
+	IP            string
+	Source        string
+	AcquiredAt    time.Time
+	HasLease      bool
+	HasDialer     bool
+	TraceChecked  bool
+	TraceVerified bool
+}
+
 // Engine serializes rotation jobs (R4) and exposes bounded waiting (R17).
 type Engine struct {
 	store           Store
@@ -65,6 +76,7 @@ type Engine struct {
 	active          *job
 	currentLease    egress.Lease
 	hasLease        bool
+	acquiredAt      time.Time
 	lastFailureTime time.Time
 
 	streamMu      sync.Mutex
@@ -113,6 +125,7 @@ func NewEngine(store Store, search *Searcher, opts EngineOptions) (*Engine, erro
 	if opts.ActiveIP != nil {
 		engine.currentLease = egress.Lease{IP: string(*opts.ActiveIP)}
 		engine.hasLease = true
+		engine.acquiredAt = now().UTC()
 	}
 	return engine, nil
 }
@@ -269,6 +282,24 @@ func (e *Engine) ActiveIP() *domain.IP {
 	return e.activeIPLocked()
 }
 
+// LeaseStatus returns a snapshot of the active lease for health reporting.
+func (e *Engine) LeaseStatus() LeaseSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.hasLease {
+		return LeaseSnapshot{}
+	}
+	return LeaseSnapshot{
+		IP:            e.currentLease.IP,
+		Source:        e.currentLease.Source,
+		AcquiredAt:    e.acquiredAt,
+		HasLease:      true,
+		HasDialer:     e.currentLease.DialContext != nil,
+		TraceChecked:  e.currentLease.TraceChecked,
+		TraceVerified: e.currentLease.TraceVerified,
+	}
+}
+
 func (e *Engine) activeIPLocked() *domain.IP {
 	if !e.hasLease {
 		return nil
@@ -330,6 +361,7 @@ func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domai
 		oldLease = e.currentLease
 		e.currentLease = egress.Lease{}
 		e.hasLease = false
+		e.acquiredAt = time.Time{}
 		hadLease = true
 	}
 	e.mu.Unlock()
@@ -419,6 +451,7 @@ func (e *Engine) run(ctx context.Context, j *job) {
 			hadOldLease := e.hasLease
 			e.currentLease = candidate
 			e.hasLease = true
+			e.acquiredAt = now
 			e.mu.Unlock()
 			if hadOldLease {
 				_ = closeLease(oldLease)

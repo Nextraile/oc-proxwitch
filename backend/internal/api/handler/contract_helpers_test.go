@@ -226,6 +226,9 @@ type testEnvOptions struct {
 	egressSource    string
 	origins         []string
 	rotationWaitMax time.Duration
+	providerHealthy func(context.Context) bool
+	egressMode      string
+	warpVerifyTrace bool
 }
 
 type testEnv struct {
@@ -296,6 +299,31 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: now})
 	rotationHandler := handler.NewRotationHandler(engine, repo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
+	if opts.providerHealthy == nil {
+		opts.providerHealthy = func(context.Context) bool { return true }
+	}
+	if opts.egressMode == "" {
+		opts.egressMode = "proxy"
+	}
+	healthHandler := handler.NewHealthHandler(handler.HealthOptions{
+		Lease: func() handler.LeaseSnapshot {
+			snapshot := engine.LeaseStatus()
+			return handler.LeaseSnapshot{
+				IP:            snapshot.IP,
+				Source:        snapshot.Source,
+				AcquiredAt:    snapshot.AcquiredAt,
+				HasLease:      snapshot.HasLease,
+				HasDialer:     snapshot.HasDialer,
+				TraceChecked:  snapshot.TraceChecked,
+				TraceVerified: snapshot.TraceVerified,
+			}
+		},
+		ProviderHealthy: opts.providerHealthy,
+		EgressSource:    opts.egressSource,
+		EgressMode:      opts.egressMode,
+		WarpVerifyTrace: opts.warpVerifyTrace,
+		Now:             now,
+	})
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		t.Fatalf("sse.NewHub() error = %v", err)
@@ -304,17 +332,19 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 	sseHandler := sse.NewHandler(hub, sse.HandlerOptions{})
 
 	router, err := api.NewRouter(api.Routes{
-		GetStatus:      statusHandler.Get,
-		StreamEvents:   sseHandler.ServeHTTP,
-		ListBurnedIPs:  burnedHandler.List,
-		PurgeBurnedIPs: burnedHandler.DeleteAll,
-		GetBurnedIP:    burnedHandler.Get,
-		PurgeBurnedIP:  burnedHandler.Delete,
-		ListRotations:  rotationHandler.List,
-		CreateRotation: rotationHandler.Create,
-		GetRotation:    rotationHandler.Get,
-		GetMetrics:     metricsHandler.Metrics,
-		GetHealth:      metricsHandler.Health,
+		GetStatus:       statusHandler.Get,
+		StreamEvents:    sseHandler.ServeHTTP,
+		ListBurnedIPs:   burnedHandler.List,
+		PurgeBurnedIPs:  burnedHandler.DeleteAll,
+		GetBurnedIP:     burnedHandler.Get,
+		PurgeBurnedIP:   burnedHandler.Delete,
+		ListRotations:   rotationHandler.List,
+		CreateRotation:  rotationHandler.Create,
+		GetRotation:     rotationHandler.Get,
+		GetMetrics:      metricsHandler.Metrics,
+		GetHealth:       metricsHandler.Health,
+		GetHealthEgress: healthHandler.GetEgress,
+		GetHealthReady:  healthHandler.GetReady,
 	}, api.Options{
 		AllowedOrigins: opts.origins,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
