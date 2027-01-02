@@ -161,6 +161,10 @@ func run() error {
 	})
 
 	collector := metrics.New()
+	var modelCatalog gateway.ModelCatalogStore
+	if cfg.ModelDiscoveryEnabled {
+		modelCatalog = gateway.NewSQLModelCatalogStore(db)
+	}
 	gatewayHandler, err := gateway.New(engine, gateway.Options{
 		Upstream: gateway.UpstreamOptions{
 			BaseURL:       cfg.OpenCodeUpstreamURL,
@@ -170,23 +174,40 @@ func run() error {
 			ClientVersion: cfg.OpenCodeClientVersion,
 			DefaultModel:  cfg.OpenCodeDefaultModel,
 		},
-		EgressMode:          string(cfg.EgressMode),
-		EgressSource:        string(cfg.EgressSource),
-		MaxRetries:          cfg.GatewayMaxRetries,
-		ProbeThresholdBytes: cfg.GatewayProbeThresholdBytes,
-		ProbeMaxTokens:      cfg.GatewayProbeMaxTokens,
-		DisableProbe:        !cfg.GatewayProbeEnabled,
-		MaxRetryBodyBytes:   cfg.GatewayMaxRetryBodyBytes,
-		UpstreamTimeout:     cfg.GatewayUpstreamTimeout,
-		RotationWaitMax:     cfg.RotationWaitMax,
-		TimeoutRetryMax:     cfg.TimeoutRetryMax,
-		TimeoutBackoffBase:  cfg.TimeoutBackoffBase,
-		TimeoutBackoffMax:   cfg.TimeoutBackoffMax,
-		Metrics:             collector,
-		Logger:              gatewayLogger,
+		EgressMode:            string(cfg.EgressMode),
+		EgressSource:          string(cfg.EgressSource),
+		ModelDiscoveryEnabled: cfg.ModelDiscoveryEnabled,
+		ModelCatalog:          modelCatalog,
+		MaxRetries:            cfg.GatewayMaxRetries,
+		ProbeThresholdBytes:   cfg.GatewayProbeThresholdBytes,
+		ProbeMaxTokens:        cfg.GatewayProbeMaxTokens,
+		DisableProbe:          !cfg.GatewayProbeEnabled,
+		MaxRetryBodyBytes:     cfg.GatewayMaxRetryBodyBytes,
+		UpstreamTimeout:       cfg.GatewayUpstreamTimeout,
+		RotationWaitMax:       cfg.RotationWaitMax,
+		TimeoutRetryMax:       cfg.TimeoutRetryMax,
+		TimeoutBackoffBase:    cfg.TimeoutBackoffBase,
+		TimeoutBackoffMax:     cfg.TimeoutBackoffMax,
+		Metrics:               collector,
+		Logger:                gatewayLogger,
 	})
 	if err != nil {
 		return err
+	}
+	if cfg.ModelDiscoveryEnabled {
+		discoveryWorker, err := gateway.NewModelDiscovery(gateway.ModelDiscoveryOptions{
+			URL:          cfg.ModelDiscoveryURL,
+			Interval:     cfg.ModelDiscoveryInterval,
+			EgressMode:   string(cfg.EgressMode),
+			LeaseTimeout: cfg.RotationWaitMax,
+			Store:        modelCatalog,
+			Engine:       engine,
+			Logger:       gatewayLogger,
+		})
+		if err != nil {
+			return err
+		}
+		go discoveryWorker.Run(ctx)
 	}
 	statusHandler := handler.NewStatusHandler(statusBuilder)
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})
