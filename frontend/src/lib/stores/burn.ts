@@ -25,8 +25,12 @@ export interface BurnStoreDeps {
   events?: Readable<ServerEvent | null>;
 }
 
+export interface RefreshOptions {
+  background?: boolean;
+}
+
 export type BurnStore = Writable<BurnState> & {
-  refresh(): Promise<void>;
+  refresh(options?: RefreshOptions): Promise<void>;
   load(): Promise<void>;
   purge(ip: string): Promise<void>;
   purgeAll(reason?: BurnReason): Promise<void>;
@@ -74,6 +78,8 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
   const store = writable<BurnState>({ ...initialState });
 
   let ticker: ReturnType<typeof setInterval> | null = null;
+  let requestSeq = 0;
+  let eventRevision = 0;
 
   const stopTicker = () => {
     if (ticker !== null) {
@@ -108,6 +114,7 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
 
   function applyEvent(event: ServerEvent): void {
     if (event.name === 'ip.burned') {
+      eventRevision += 1;
       const nowMs = Date.now();
       const expiresAt = event.data['expires-at'];
       const existing = get(store).items.find((item) => item.ip === event.data.ip);
@@ -125,6 +132,7 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
       return;
     }
     if (event.name === 'ip.purged') {
+      eventRevision += 1;
       setItems((items) => {
         if (event.data.ip) {
           return items.filter((item) => item.ip !== event.data.ip);
@@ -143,10 +151,24 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
     }
   });
 
-  async function refresh(): Promise<void> {
-    store.update((state) => ({ ...state, loading: true, error: null }));
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    const background = options.background === true;
+    const seq = ++requestSeq;
+    const startedAtRevision = eventRevision;
+    if (!background) {
+      store.update((state) => ({ ...state, loading: true, error: null }));
+    }
     try {
       const document = await client.listBurnedIPs();
+      if (seq !== requestSeq) {
+        return;
+      }
+      if (eventRevision !== startedAtRevision) {
+        if (!background) {
+          store.update((state) => ({ ...state, loading: false }));
+        }
+        return;
+      }
       const nowMs = Date.now();
       const items = (document.data ?? [])
         .map((resource) => mapBurnItem(resource, nowMs))
@@ -154,7 +176,14 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
       store.update((state) => ({ ...state, items, loading: false, error: null }));
       syncTicker(items);
     } catch (error) {
-      store.update((state) => ({ ...state, loading: false, error: errorMessage(error) }));
+      if (seq !== requestSeq) {
+        return;
+      }
+      store.update((state) => ({
+        ...state,
+        loading: false,
+        error: errorMessage(error),
+      }));
     }
   }
 
@@ -162,6 +191,7 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
     store.update((state) => ({ ...state, loading: true, error: null }));
     try {
       await client.purgeBurnedIP(ip);
+      eventRevision += 1;
       store.update((state) => ({
         ...state,
         items: state.items.filter((item) => item.ip !== ip),
@@ -181,6 +211,7 @@ export function createBurnStore(deps: BurnStoreDeps = {}): BurnStore {
         ? { 'filter[reason]': reason }
         : undefined;
       await client.purgeBurnedIPs(query);
+      eventRevision += 1;
       store.update((state) => ({
         ...state,
         items: reason ? state.items.filter((item) => item.reason !== reason) : [],

@@ -1,4 +1,4 @@
-import { writable, type Readable, type Writable } from 'svelte/store';
+import { get, writable, type Readable, type Writable } from 'svelte/store';
 import { api, type CreateRotationOptions, type RotationDocument } from '../api/client';
 import { events, type ServerEvent } from '../sse/events';
 import { errorMessage } from './errors';
@@ -35,8 +35,12 @@ export interface RotationsStoreDeps {
   events?: Readable<ServerEvent | null>;
 }
 
+export interface RefreshOptions {
+  background?: boolean;
+}
+
 export type RotationsStore = Writable<RotationsState> & {
-  refresh(): Promise<void>;
+  refresh(options?: RefreshOptions): Promise<void>;
   load(): Promise<void>;
   createRotation(options?: CreateRotationOptions): Promise<void>;
   rotateNow(options?: CreateRotationOptions): Promise<void>;
@@ -94,10 +98,24 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
   const client = deps.api ?? api;
   const eventStream = deps.events ?? events;
   const store = writable<RotationsState>({ ...initialState });
+  let requestSeq = 0;
+  let eventRevision = 0;
+  let resyncInFlight = false;
+
+  function requestResync(): void {
+    if (resyncInFlight) {
+      return;
+    }
+    resyncInFlight = true;
+    void refresh({ background: true }).finally(() => {
+      resyncInFlight = false;
+    });
+  }
 
   function applyEvent(event: ServerEvent): void {
     switch (event.name) {
       case 'rotation.started': {
+        eventRevision += 1;
         store.update((state) => {
           const existing = state.items.find((item) => item.id === event.data.id);
           const item: RotationItem = existing
@@ -123,6 +141,11 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
         return;
       }
       case 'rotation.attempt': {
+        if (!get(store).items.some((item) => item.id === event.data.id)) {
+          requestResync();
+          return;
+        }
+        eventRevision += 1;
         store.update((state) => ({
           ...state,
           items: updateRotation(state.items, event.data.id, (item) => ({
@@ -134,6 +157,11 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
         return;
       }
       case 'rotation.succeeded': {
+        if (!get(store).items.some((item) => item.id === event.data.id)) {
+          requestResync();
+          return;
+        }
+        eventRevision += 1;
         store.update((state) => ({
           ...state,
           items: updateRotation(state.items, event.data.id, (item) => ({
@@ -147,6 +175,11 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
         return;
       }
       case 'rotation.failed': {
+        if (!get(store).items.some((item) => item.id === event.data.id)) {
+          requestResync();
+          return;
+        }
+        eventRevision += 1;
         store.update((state) => ({
           ...state,
           items: updateRotation(state.items, event.data.id, (item) => ({
@@ -169,16 +202,37 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
     }
   });
 
-  async function refresh(): Promise<void> {
-    store.update((state) => ({ ...state, loading: true, error: null }));
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    const background = options.background === true;
+    const seq = ++requestSeq;
+    const startedAtRevision = eventRevision;
+    if (!background) {
+      store.update((state) => ({ ...state, loading: true, error: null }));
+    }
     try {
       const document = await client.listRotations();
+      if (seq !== requestSeq) {
+        return;
+      }
+      if (eventRevision !== startedAtRevision) {
+        if (!background) {
+          store.update((state) => ({ ...state, loading: false }));
+        }
+        return;
+      }
       const items = (document.data ?? [])
         .map(mapRotation)
         .filter((item): item is RotationItem => item !== null);
       store.update((state) => ({ ...state, items, loading: false, error: null }));
     } catch (error) {
-      store.update((state) => ({ ...state, loading: false, error: errorMessage(error) }));
+      if (seq !== requestSeq) {
+        return;
+      }
+      store.update((state) => ({
+        ...state,
+        loading: false,
+        error: errorMessage(error),
+      }));
     }
   }
 
@@ -186,6 +240,7 @@ export function createRotationsStore(deps: RotationsStoreDeps = {}): RotationsSt
     store.update((state) => ({ ...state, loading: true, error: null }));
     try {
       const document = await client.createRotation(options);
+      eventRevision += 1;
       const item = mapRotation(document.data);
       store.update((state) => ({
         ...state,

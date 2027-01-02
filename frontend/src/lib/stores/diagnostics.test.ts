@@ -231,4 +231,92 @@ describe('diagnostics store', () => {
     await flush();
     expect(getStatus).toHaveBeenCalledTimes(3);
   });
+
+  test('background refresh preserves previous values on transient failure', async () => {
+    const options: FetchOptions = {};
+    const fetchMock = makeFetch(options);
+    const getStatus = vi.fn(async () => statusDoc);
+    const store = createDiagnosticsStore({
+      api: { getStatus },
+      events: writable<ServerEvent | null>(null),
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await store.refresh();
+    expect(get(store).egressStatus).toBe('ok');
+
+    options.failEgress = true;
+    options.failReady = true;
+    getStatus.mockRejectedValueOnce(new Error('status down'));
+    await store.refresh({ background: true });
+
+    expect(get(store)).toMatchObject({
+      egressIp: '203.0.113.42',
+      egressStatus: 'ok',
+      readiness: 'ok',
+      ready: true,
+      tunnel: true,
+      searching: false,
+      loading: false,
+      error: 'egress network failed',
+    });
+    store.destroy();
+  });
+
+  test('rotation events update searching and terminal events refresh in background', async () => {
+    const fetchMock = makeFetch();
+    const getStatus = vi.fn(async () => statusDoc);
+    const eventStore = writable<ServerEvent | null>(null);
+    const store = createDiagnosticsStore({
+      api: { getStatus },
+      events: eventStore,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    store.start();
+    expect(getStatus).not.toHaveBeenCalled();
+    store.stop();
+
+    eventStore.set({
+      name: 'rotation.started',
+      data: { id: 'rotation-1', trigger: 'manual', 'started-at': '2025-01-01T12:00:00Z' },
+    });
+    expect(get(store).searching).toBe(true);
+    expect(getStatus).not.toHaveBeenCalled();
+
+    eventStore.set({
+      name: 'rotation.succeeded',
+      data: { id: 'rotation-1', 'new-ip': '203.0.113.50', attempts: 1 },
+    });
+    await flush();
+    expect(getStatus).toHaveBeenCalledTimes(1);
+    store.destroy();
+  });
+
+  test('status HTTP searching does not override a rotation event received mid-flight', async () => {
+    let resolveStatus!: (document: StatusDocument) => void;
+    const getStatus = vi.fn(
+      () =>
+        new Promise<StatusDocument>((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+    const eventStore = writable<ServerEvent | null>(null);
+    const store = createDiagnosticsStore({
+      api: { getStatus },
+      events: eventStore,
+      fetch: makeFetch() as unknown as typeof fetch,
+    });
+
+    const pending = store.refresh({ background: true });
+    eventStore.set({
+      name: 'rotation.started',
+      data: { id: 'rotation-2', trigger: 'manual', 'started-at': '2025-01-01T12:01:00Z' },
+    });
+    resolveStatus(statusDoc);
+    await pending;
+
+    expect(get(store).searching).toBe(true);
+    expect(get(store).egressIp).toBe('203.0.113.42');
+    expect(get(store).loading).toBe(false);
+    store.destroy();
+  });
 });

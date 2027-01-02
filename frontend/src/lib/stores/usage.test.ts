@@ -148,4 +148,67 @@ describe('usage store', () => {
     expect(signals[1].aborted).toBe(true);
     expect(consoleError).not.toHaveBeenCalled();
   });
+
+  test('background refresh does not flicker loading and preserves data on failure', async () => {
+    let resolveBackground!: (response: Response) => void;
+    const fetchMock = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(usagePayload))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveBackground = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error('usage down'));
+    const store = createUsageStore({ fetch: fetchMock as unknown as typeof fetch });
+    await store.refresh();
+
+    const pending = store.refresh({ background: true });
+    expect(get(store).loading).toBe(false);
+    expect(get(store).today.totalTokens).toBe(300);
+    resolveBackground(
+      jsonResponse({
+        ...usagePayload,
+        today: { ...usagePayload.today, total_tokens: 450 },
+      }),
+    );
+    await pending;
+    expect(get(store).today.totalTokens).toBe(450);
+    expect(get(store).loading).toBe(false);
+
+    await store.refresh({ background: true });
+    expect(get(store).today.totalTokens).toBe(450);
+    expect(get(store).loading).toBe(false);
+    expect(get(store).error).toBe('usage down');
+    store.destroy();
+  });
+
+  test('ignores superseded sequential responses', async () => {
+    const resolvers: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const store = createUsageStore({ fetch: fetchMock as unknown as typeof fetch });
+
+    const first = store.refresh();
+    const second = store.refresh({ background: true });
+    expect(resolvers).toHaveLength(2);
+    resolvers[1](
+      jsonResponse({
+        ...usagePayload,
+        today: { ...usagePayload.today, total_tokens: 500 },
+      }),
+    );
+    await second;
+    resolvers[0](jsonResponse(usagePayload));
+    await first;
+
+    expect(get(store).today.totalTokens).toBe(500);
+    expect(get(store).loading).toBe(false);
+    store.destroy();
+  });
 });

@@ -36,8 +36,12 @@ export interface UsageStoreDeps {
   pollIntervalMs?: number;
 }
 
+export interface RefreshOptions {
+  background?: boolean;
+}
+
 export type UsageStore = Writable<UsageState> & {
-  refresh(): Promise<void>;
+  refresh(options?: RefreshOptions): Promise<void>;
   load(): Promise<void>;
   start(): void;
   stop(): void;
@@ -136,12 +140,17 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
   let timer: ReturnType<typeof setInterval> | null = null;
   let controller: AbortController | null = null;
   let destroyed = false;
+  let requestSeq = 0;
 
-  async function refresh(): Promise<void> {
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
     if (destroyed) {
       return;
     }
-    store.update((state) => ({ ...state, loading: true, error: null }));
+    const background = options.background === true;
+    const seq = ++requestSeq;
+    if (!background) {
+      store.update((state) => ({ ...state, loading: true, error: null }));
+    }
     const current = new AbortController();
     controller?.abort();
     controller = current;
@@ -154,7 +163,7 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
         throw new Error(`GET /usage failed with status ${response.status}`);
       }
       const body = (await response.json()) as UsageResponseBody;
-      if (destroyed || current.signal.aborted) {
+      if (destroyed || current.signal.aborted || seq !== requestSeq) {
         return;
       }
       const parsed = parseUsage(body);
@@ -165,7 +174,7 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
         error: null,
       }));
     } catch (error) {
-      if (destroyed || current.signal.aborted) {
+      if (destroyed || current.signal.aborted || seq !== requestSeq) {
         return;
       }
       store.update((state) => ({ ...state, loading: false, error: errorMessage(error) }));
@@ -181,7 +190,7 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
       return;
     }
     timer = setInterval(() => {
-      void refresh();
+      void refresh({ background: true });
     }, pollIntervalMs);
   }
 
@@ -193,6 +202,7 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
   }
 
   function cancel(): void {
+    requestSeq += 1;
     if (controller !== null) {
       const active = controller;
       controller = null;
@@ -208,6 +218,7 @@ export function createUsageStore(deps: UsageStoreDeps = {}): UsageStore {
       return;
     }
     destroyed = true;
+    requestSeq += 1;
     stop();
     if (controller !== null) {
       const active = controller;

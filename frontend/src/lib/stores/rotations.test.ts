@@ -177,4 +177,114 @@ describe('rotations store', () => {
     expect(get(store).items).toEqual([]);
     store.destroy();
   });
+
+  test('unknown rotation event triggers one deduplicated background refresh', async () => {
+    let resolveList!: (document: RotationListDocument) => void;
+    const listRotations = vi.fn(
+      () =>
+        new Promise<RotationListDocument>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const eventStore = writable<ServerEvent | null>(null);
+    const store = createRotationsStore({
+      api: { listRotations, createRotation: vi.fn() },
+      events: eventStore,
+    });
+
+    eventStore.set({
+      name: 'rotation.attempt',
+      data: { id: 'missing-1', attempt: 1, outcome: 'burned', candidate: '203.0.113.5' },
+    });
+    eventStore.set({
+      name: 'rotation.succeeded',
+      data: { id: 'missing-1', 'new-ip': '203.0.113.6', attempts: 2 },
+    });
+
+    expect(listRotations).toHaveBeenCalledTimes(1);
+    expect(get(store).items).toEqual([]);
+    resolveList(rotationListDocument);
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(get(store).items).toHaveLength(1);
+    expect(get(store).items[0].id).toBe('rotation-1');
+    expect(listRotations).toHaveBeenCalledTimes(1);
+    store.destroy();
+  });
+
+  test('background refresh preserves events during flight and keeps data on failure', async () => {
+    const eventStore = writable<ServerEvent | null>(null);
+    let resolveSecond!: (document: RotationListDocument) => void;
+    const listRotations = vi
+      .fn<() => Promise<RotationListDocument>>()
+      .mockResolvedValueOnce(rotationListDocument)
+      .mockImplementationOnce(
+        () =>
+          new Promise<RotationListDocument>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const store = createRotationsStore({
+      api: { listRotations, createRotation: vi.fn() },
+      events: eventStore,
+    });
+    await store.refresh();
+
+    const pending = store.refresh({ background: true });
+    expect(get(store).loading).toBe(false);
+
+    eventStore.set({
+      name: 'rotation.started',
+      data: { id: 'rotation-9', trigger: 'manual', 'started-at': '2025-01-01T12:20:00Z' },
+    });
+    resolveSecond(rotationListDocument);
+    await pending;
+
+    expect(get(store).items.map((item) => item.id)).toEqual(['rotation-9', 'rotation-1']);
+    expect(get(store).loading).toBe(false);
+
+    listRotations.mockRejectedValueOnce(new Error('rotations down'));
+    await store.refresh({ background: true });
+    expect(get(store).items.map((item) => item.id)).toEqual(['rotation-9', 'rotation-1']);
+    expect(get(store).loading).toBe(false);
+    expect(get(store).error).toBe('rotations down');
+    store.destroy();
+  });
+
+  test('ignores superseded refresh responses', async () => {
+    const resolvers: Array<(document: RotationListDocument) => void> = [];
+    const listRotations = vi.fn(
+      () =>
+        new Promise<RotationListDocument>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const store = createRotationsStore({
+      api: { listRotations, createRotation: vi.fn() },
+      events: writable<ServerEvent | null>(null),
+    });
+
+    const first = store.refresh();
+    const second = store.refresh();
+    resolvers[1]({
+      data: [
+        {
+          ...rotationListDocument.data[0],
+          id: 'rotation-newer',
+          attributes: { ...rotationListDocument.data[0].attributes },
+        },
+      ],
+      links: rotationListDocument.links,
+      meta: rotationListDocument.meta,
+    });
+    await second;
+    resolvers[0](rotationListDocument);
+    await first;
+
+    expect(get(store).items.map((item) => item.id)).toEqual(['rotation-newer']);
+    expect(get(store).loading).toBe(false);
+    store.destroy();
+  });
 });
