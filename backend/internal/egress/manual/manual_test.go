@@ -144,3 +144,30 @@ func TestManualAcquireLookupErrorNotCached(t *testing.T) {
 		t.Fatalf("lookup calls = %d, want 2", calls)
 	}
 }
+
+func TestManualHealth_A5(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	path := writeProxyFile(t, "http://"+listener.Addr().String()+"\n")
+	provider := NewWithLookup(path, incrementingLookup(new(int32)))
+	if !provider.Health(context.Background()) {
+		t.Fatal("Health() = false, want true for listening proxy")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if provider.Health(ctx) {
+		t.Fatal("Health() = true with canceled context, want false")
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatalf("listener.Close() error = %v", err)
+	}
+	if provider.Health(context.Background()) {
+		t.Fatal("Health() = true for closed proxy listener, want false")
+	}
+	missing := NewWithLookup(filepath.Join(t.TempDir(), "missing.txt"), incrementingLookup(new(int32)))
+	if missing.Health(context.Background()) {
+		t.Fatal("Health() = true for missing proxy file, want false")
+	}
+}

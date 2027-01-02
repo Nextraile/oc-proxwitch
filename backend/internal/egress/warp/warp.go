@@ -22,6 +22,7 @@ const (
 	defaultControlTimeout   = 60 * time.Second
 	defaultTraceURL         = "https://www.cloudflare.com/cdn-cgi/trace"
 	defaultTraceTimeout     = 10 * time.Second
+	defaultHealthTimeout    = 2 * time.Second
 	controlResponseMaxBytes = 1 << 20
 	traceResponseMaxBytes   = 1 << 16
 )
@@ -58,6 +59,20 @@ func NewWithProxy(command string, lookup IPLookup, proxyURL string) *Provider {
 // Name returns the provider name.
 func (p *Provider) Name() string {
 	return "warp"
+}
+
+// Health reports whether the CLI provider is configured and any proxy is reachable.
+func (p *Provider) Health(ctx context.Context) bool {
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	if strings.TrimSpace(p.command) == "" || p.lookup == nil {
+		return false
+	}
+	if p.proxyURL == "" {
+		return true
+	}
+	return dialProxyHost(ctx, p.proxyURL)
 }
 
 // Acquire rotates the WARP IP, verifies it changed, and returns a lease routed
@@ -210,6 +225,18 @@ func (p *WARPControlProvider) Name() string {
 // HealthURL returns the wrapper health endpoint derived from the rotate URL.
 func (p *WARPControlProvider) HealthURL() string {
 	return p.healthURL
+}
+
+// Health reports wrapper health using /_status only (no OpenCode probe; R14).
+// It requires warp_connected=true, rotating=false, and a non-empty egress_ip.
+func (p *WARPControlProvider) Health(ctx context.Context) bool {
+	if p.initErr != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
+	defer cancel()
+	_, err := p.status(ctx)
+	return err == nil
 }
 
 // Acquire performs one control-api rotation: read status, POST rotate, and
@@ -443,6 +470,30 @@ func NewStaticProxy(proxyURL string, lookup ProxyIPLookup) *StaticProxyProvider 
 // Name returns the provider name.
 func (p *StaticProxyProvider) Name() string {
 	return "warp"
+}
+
+// Health reports whether the configured static proxy host accepts TCP connections.
+func (p *StaticProxyProvider) Health(ctx context.Context) bool {
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	return dialProxyHost(ctx, p.proxyURL)
+}
+
+func dialProxyHost(ctx context.Context, rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", parsed.Host)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // Acquire returns a lease routed through the configured proxy using its current

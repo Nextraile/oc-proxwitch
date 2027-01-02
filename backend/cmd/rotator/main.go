@@ -192,6 +192,32 @@ func run() error {
 	burnedHandler := handler.NewBurnedHandler(registry, collector, handler.BurnedHandlerOptions{Now: time.Now})
 	rotationHandler := handler.NewRotationHandler(engine, rotationRepo, registry, collector)
 	metricsHandler := handler.NewMetricsHandler(collector)
+	providerHealthy := func(ctx context.Context) bool {
+		checker, ok := provider.(egress.HealthChecker)
+		if !ok {
+			return false
+		}
+		return checker.Health(ctx)
+	}
+	healthHandler := handler.NewHealthHandler(handler.HealthOptions{
+		Lease: func() handler.LeaseSnapshot {
+			snapshot := engine.LeaseStatus()
+			return handler.LeaseSnapshot{
+				IP:            snapshot.IP,
+				Source:        snapshot.Source,
+				AcquiredAt:    snapshot.AcquiredAt,
+				HasLease:      snapshot.HasLease,
+				HasDialer:     snapshot.HasDialer,
+				TraceChecked:  snapshot.TraceChecked,
+				TraceVerified: snapshot.TraceVerified,
+			}
+		},
+		ProviderHealthy: providerHealthy,
+		EgressSource:    string(cfg.EgressSource),
+		EgressMode:      string(cfg.EgressMode),
+		WarpVerifyTrace: cfg.WarpVerifyTrace,
+		Now:             time.Now,
+	})
 
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
@@ -210,18 +236,20 @@ func run() error {
 	}()
 
 	server, err := api.NewServer(":"+strconv.Itoa(cfg.Port), api.Routes{
-		GetStatus:      statusHandler.Get,
-		StreamEvents:   sseHandler.ServeHTTP,
-		ListBurnedIPs:  burnedHandler.List,
-		PurgeBurnedIPs: burnedHandler.DeleteAll,
-		GetBurnedIP:    burnedHandler.Get,
-		PurgeBurnedIP:  burnedHandler.Delete,
-		ListRotations:  rotationHandler.List,
-		CreateRotation: rotationHandler.Create,
-		GetRotation:    rotationHandler.Get,
-		GetMetrics:     metricsHandler.Metrics,
-		GetHealth:      metricsHandler.Health,
-		Gateway:        gatewayHandler.Handler(),
+		GetStatus:       statusHandler.Get,
+		StreamEvents:    sseHandler.ServeHTTP,
+		ListBurnedIPs:   burnedHandler.List,
+		PurgeBurnedIPs:  burnedHandler.DeleteAll,
+		GetBurnedIP:     burnedHandler.Get,
+		PurgeBurnedIP:   burnedHandler.Delete,
+		ListRotations:   rotationHandler.List,
+		CreateRotation:  rotationHandler.Create,
+		GetRotation:     rotationHandler.Get,
+		GetMetrics:      metricsHandler.Metrics,
+		GetHealth:       metricsHandler.Health,
+		GetHealthEgress: healthHandler.GetEgress,
+		GetHealthReady:  healthHandler.GetReady,
+		Gateway:         gatewayHandler.Handler(),
 	}, api.Options{
 		AllowedOrigins: cfg.CORSAllowedOrigins,
 		Logger:         logger,
