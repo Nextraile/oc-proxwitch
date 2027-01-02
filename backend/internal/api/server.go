@@ -29,6 +29,7 @@ type Routes struct {
 	GetHealth       http.HandlerFunc
 	GetHealthEgress http.HandlerFunc
 	GetHealthReady  http.HandlerFunc
+	GetUsage        http.HandlerFunc
 	// Gateway handles /v1/* data-plane traffic; it is mounted without
 	// OpenAPI validation because it is outside the management API spec.
 	Gateway http.Handler
@@ -74,11 +75,12 @@ func NewRouter(routes Routes, opts Options) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	mux.Handle("/", validator(apiMux))
-	if routes.GetHealthEgress == nil || routes.GetHealthReady == nil {
-		return nil, fmt.Errorf("api: missing handler for operational health endpoints")
+	if routes.GetHealthEgress == nil || routes.GetHealthReady == nil || routes.GetUsage == nil {
+		return nil, fmt.Errorf("api: missing handler for operational endpoints")
 	}
 	mux.Handle("GET /health/egress", routes.GetHealthEgress)
 	mux.Handle("GET /health/ready", routes.GetHealthReady)
+	mux.Handle("GET /usage", routes.GetUsage)
 	if routes.Gateway != nil {
 		mux.Handle("/v1/", routes.Gateway)
 	}

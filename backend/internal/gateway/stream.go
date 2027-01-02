@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
@@ -21,6 +22,7 @@ func (g *Gateway) streamResponse(
 	resp *fhttp.Response,
 	lease rotation.Lease,
 	plan *RequestPlan,
+	start time.Time,
 ) (bool, error) {
 	reader := bufio.NewReader(resp.Body)
 	if _, err := reader.Peek(1); err != nil {
@@ -41,6 +43,7 @@ func (g *Gateway) streamResponse(
 		flusher.Flush()
 	}
 
+	var usageObserver streamUsageObserver
 	buf := make([]byte, 32*1024)
 	for {
 		n, readErr := reader.Read(buf)
@@ -48,12 +51,18 @@ func (g *Gateway) streamResponse(
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				return true, nil
 			}
+			_, _ = usageObserver.Write(buf[:n])
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				if usage, ok := usageObserver.Usage(); ok {
+					g.recordUsage(ctx, lease.IP, plan.Path, plan.Model, usage, time.Since(start))
+				} else {
+					g.logger.DebugContext(ctx, "gateway stream has no usage", "endpoint", plan.Path)
+				}
 				return true, nil
 			}
 			finishStream()

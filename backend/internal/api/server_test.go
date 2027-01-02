@@ -31,6 +31,7 @@ func TestServerServeGracefulShutdown(t *testing.T) {
 		GetHealth:       ok,
 		GetHealthEgress: ok,
 		GetHealthReady:  ok,
+		GetUsage:        ok,
 	}
 	server, err := NewServer("127.0.0.1:0", routes, Options{
 		AllowedOrigins: []string{"http://localhost:5173"},
@@ -99,6 +100,7 @@ func TestRouterMountsGatewayAtV1(t *testing.T) {
 		GetHealth:       noop,
 		GetHealthEgress: noop,
 		GetHealthReady:  noop,
+		GetUsage:        noop,
 		Gateway:         gateway,
 	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
@@ -134,6 +136,7 @@ func TestRouterWiresEventsRoute(t *testing.T) {
 		GetHealth:       noop,
 		GetHealthEgress: noop,
 		GetHealthReady:  noop,
+		GetUsage:        noop,
 	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
@@ -171,6 +174,7 @@ func TestRouterMountsHealthOutsideOpenAPI(t *testing.T) {
 		GetHealth:       noop,
 		GetHealthEgress: egress,
 		GetHealthReady:  ready,
+		GetUsage:        noop,
 	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
@@ -184,5 +188,43 @@ func TestRouterMountsHealthOutsideOpenAPI(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "ready" {
 		t.Fatalf("/health/ready response = %d %q, want 503 ready", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouterMountsUsageOutsideOpenAPI(t *testing.T) {
+	noop := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	usage := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"window_seconds":300}`))
+	}
+	router, err := NewRouter(Routes{
+		GetStatus:       noop,
+		StreamEvents:    noop,
+		ListBurnedIPs:   noop,
+		PurgeBurnedIPs:  noop,
+		GetBurnedIP:     noop,
+		PurgeBurnedIP:   noop,
+		ListRotations:   noop,
+		CreateRotation:  noop,
+		GetRotation:     noop,
+		GetMetrics:      noop,
+		GetHealth:       noop,
+		GetHealthEgress: noop,
+		GetHealthReady:  noop,
+		GetUsage:        usage,
+	}, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"window_seconds":300}` {
+		t.Fatalf("/usage response = %d %q, want 200 JSON", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("/usage Content-Type = %q, want application/json", got)
 	}
 }

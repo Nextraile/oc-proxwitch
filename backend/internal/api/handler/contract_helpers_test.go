@@ -324,6 +324,7 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 		WarpVerifyTrace: opts.warpVerifyTrace,
 		Now:             now,
 	})
+	usageHandler := handler.NewUsageHandler(handler.UsageOptions{Now: now})
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		t.Fatalf("sse.NewHub() error = %v", err)
@@ -345,6 +346,7 @@ func newTestEnv(t *testing.T, opts testEnvOptions) *testEnv {
 		GetHealth:       metricsHandler.Health,
 		GetHealthEgress: healthHandler.GetEgress,
 		GetHealthReady:  healthHandler.GetReady,
+		GetUsage:        usageHandler.Get,
 	}, api.Options{
 		AllowedOrigins: opts.origins,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),

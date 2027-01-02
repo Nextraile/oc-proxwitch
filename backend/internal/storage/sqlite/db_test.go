@@ -89,8 +89,23 @@ func TestMigrateCreatesExactSchema(t *testing.T) {
 	}
 	assertColumns(t, "model_catalog", catalogCols, wantCatalog)
 
+	usageCols := tableColumns(t, db, "token_usage")
+	wantUsage := []column{
+		{name: "id", typ: "INTEGER", notNull: 0, pk: 1},
+		{name: "ip", typ: "TEXT", notNull: 0},
+		{name: "model", typ: "TEXT", notNull: 0},
+		{name: "endpoint", typ: "TEXT", notNull: 0},
+		{name: "prompt_tokens", typ: "INTEGER", notNull: 0},
+		{name: "completion_tokens", typ: "INTEGER", notNull: 0},
+		{name: "total_tokens", typ: "INTEGER", notNull: 0},
+		{name: "duration_ms", typ: "INTEGER", notNull: 0},
+		{name: "created_at", typ: "INTEGER", notNull: 0},
+	}
+	assertColumns(t, "token_usage", usageCols, wantUsage)
+
 	assertIndexColumn(t, db, "burned_ips", "expires_at")
 	assertIndexColumn(t, db, "rotations", "started_at")
+	assertIndexColumn(t, db, "token_usage", "created_at")
 }
 
 func TestMigrateIdempotent(t *testing.T) {
@@ -115,6 +130,12 @@ func TestMigrateIdempotent(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert model_catalog error = %v", err)
 	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO token_usage (ip, model, endpoint, prompt_tokens, completion_tokens, total_tokens, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		"203.0.113.1", "model-1", "/v1/chat/completions", 10, 20, 30, 100, 100,
+	); err != nil {
+		t.Fatalf("insert token_usage error = %v", err)
+	}
 
 	if err := Migrate(ctx, db, migrationsDir()); err != nil {
 		t.Fatalf("second Migrate() error = %v", err)
@@ -123,7 +144,7 @@ func TestMigrateIdempotent(t *testing.T) {
 		t.Fatalf("third Migrate() error = %v", err)
 	}
 
-	var burnedCount, rotationCount, catalogCount int
+	var burnedCount, rotationCount, catalogCount, usageCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM burned_ips`).Scan(&burnedCount); err != nil {
 		t.Fatalf("count burned_ips error = %v", err)
 	}
@@ -133,8 +154,11 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_catalog`).Scan(&catalogCount); err != nil {
 		t.Fatalf("count model_catalog error = %v", err)
 	}
-	if burnedCount != 1 || rotationCount != 1 || catalogCount != 1 {
-		t.Fatalf("row counts after re-migration = burned:%d rotations:%d model_catalog:%d, want 1, 1 and 1", burnedCount, rotationCount, catalogCount)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_usage`).Scan(&usageCount); err != nil {
+		t.Fatalf("count token_usage error = %v", err)
+	}
+	if burnedCount != 1 || rotationCount != 1 || catalogCount != 1 || usageCount != 1 {
+		t.Fatalf("row counts after re-migration = burned:%d rotations:%d model_catalog:%d token_usage:%d, want 1 each", burnedCount, rotationCount, catalogCount, usageCount)
 	}
 }
 
