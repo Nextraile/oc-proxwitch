@@ -206,6 +206,81 @@ func TestRecycleCommandFlagAndShutdownOrder_A8(t *testing.T) {
 	}
 }
 
+func TestRecycleFlagWriteFailureDoesNotShutdown_A8(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker error = %v", err)
+	}
+	flagPath := filepath.Join(blocker, ".recycle_requested")
+	marker := filepath.Join(dir, "command-ran")
+	shutdown := make(chan struct{}, 1)
+	var shutdowns atomic.Int32
+	recycler, err := NewRecycler(RecyclerOptions{
+		Threshold: 1,
+		FlagPath:  flagPath,
+		Command:   fmt.Sprintf("touch %q", marker),
+		Idle:      func() bool { return true },
+		Shutdown: func() {
+			shutdowns.Add(1)
+			shutdown <- struct{}{}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRecycler() error = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- recycler.Run(context.Background()) }()
+	recycler.RecordSuccess()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run() error = nil, want flag write error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run() did not return on flag write failure")
+	}
+	if got := shutdowns.Load(); got != 0 {
+		t.Fatalf("shutdown calls after flag write failure = %d, want 0", got)
+	}
+	select {
+	case <-shutdown:
+		t.Fatal("shutdown callback called after flag write failure")
+	default:
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("recycle command ran on flag write failure: err=%v", err)
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatalf("remove blocker error = %v", err)
+	}
+	if err := os.MkdirAll(blocker, 0o755); err != nil {
+		t.Fatalf("create flag dir error = %v", err)
+	}
+	retryDone := make(chan error, 1)
+	go func() { retryDone <- recycler.Run(context.Background()) }()
+	recycler.RecordSuccess()
+	select {
+	case <-shutdown:
+	case <-time.After(time.Second):
+		t.Fatal("recycler did not retry after flag write failure")
+	}
+	if err := <-retryDone; err != nil {
+		t.Fatalf("retry Run() error = %v", err)
+	}
+	if _, err := os.Stat(flagPath); err != nil {
+		t.Fatalf("recycle flag missing after retry: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("recycle command marker missing after retry: %v", err)
+	}
+	if got := shutdowns.Load(); got != 1 {
+		t.Fatalf("shutdown calls after retry = %d, want 1", got)
+	}
+}
+
 func TestRecycleCancelDuringIdleWait_A8(t *testing.T) {
 	flagPath := filepath.Join(t.TempDir(), ".recycle_requested")
 	idleSeen := make(chan struct{}, 1)

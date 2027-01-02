@@ -232,12 +232,15 @@ func (e *Engine) ActiveStreams() int32 {
 
 func (e *Engine) failureCooldownActive() bool {
 	e.mu.Lock()
-	lastFailure := e.lastFailureTime
-	e.mu.Unlock()
-	if lastFailure.IsZero() {
+	defer e.mu.Unlock()
+	return e.failureCooldownActiveLocked()
+}
+
+func (e *Engine) failureCooldownActiveLocked() bool {
+	if e.lastFailureTime.IsZero() {
 		return false
 	}
-	return e.now().UTC().Sub(lastFailure) < e.failureCooldown
+	return e.now().UTC().Sub(e.lastFailureTime) < e.failureCooldown
 }
 
 func (e *Engine) waitForActiveStreams(ctx context.Context) error {
@@ -353,13 +356,18 @@ func (e *Engine) BurnAndRotateAsync(ctx context.Context, ip string, reason domai
 	if err := e.waitForActiveStreams(ctx); err != nil {
 		return err
 	}
+
+	e.mu.Lock()
+	if e.failureCooldownActiveLocked() {
+		e.mu.Unlock()
+		return ErrFailureCooldown
+	}
 	if err := e.burner.Burn(ctx, domain.IP(ip), reason); err != nil {
+		e.mu.Unlock()
 		return err
 	}
-
 	var oldLease egress.Lease
 	hadLease := false
-	e.mu.Lock()
 	if e.hasLease && e.currentLease.IP == ip {
 		oldLease = e.currentLease
 		e.currentLease = egress.Lease{}

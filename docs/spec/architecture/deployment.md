@@ -191,8 +191,9 @@ validator and are not JSON:API resources or `api/openapi.yaml` changes.
   dev-backend`/direct `go run`, `/app/data/` in Compose) and exits cleanly;
   `AUTO_RECYCLE_COMMAND`, if set, runs first. The standard image has no Docker
   CLI/socket, so in-container Compose commands are not expected to work;
-  `make recycle-check` resolves the local flag path from `backend/` using
-  `${ROTATOR_DB_PATH:-./data/rotator.db}`, or checks/removes
+  `make recycle-check` loads repo-root `.env` with the same precedence as
+  `make dev-backend` (existing environment wins), resolves the local flag path
+  from `backend/` using `${ROTATOR_DB_PATH:-./data/rotator.db}`, or checks/removes
   `/app/data/.recycle_requested` in Compose (`docker compose exec -T backend
   sh -c 'test -f /app/data/.recycle_requested'`, or `docker compose run --rm
   --no-deps --entrypoint sh backend -c ...` when exited) and restarts/starts

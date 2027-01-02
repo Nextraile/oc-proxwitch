@@ -40,6 +40,15 @@ func main() {
 	}
 }
 
+func runDiscovery(ctx context.Context, run func(context.Context)) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx)
+	}()
+	return done
+}
+
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -194,8 +203,21 @@ func run() error {
 	collector := metrics.New()
 	usageStore := gateway.NewSQLUsageStore(db)
 	var modelCatalog gateway.ModelCatalogStore
+	var discoveryWorker *gateway.ModelDiscovery
 	if cfg.ModelDiscoveryEnabled {
 		modelCatalog = gateway.NewSQLModelCatalogStore(db)
+		discoveryWorker, err = gateway.NewModelDiscovery(gateway.ModelDiscoveryOptions{
+			URL:          cfg.ModelDiscoveryURL,
+			Interval:     cfg.ModelDiscoveryInterval,
+			EgressMode:   string(cfg.EgressMode),
+			LeaseTimeout: cfg.RotationWaitMax,
+			Store:        modelCatalog,
+			Engine:       engine,
+			Logger:       gatewayLogger,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	gatewayHandler, err = gateway.New(engine, gateway.Options{
 		Upstream: gateway.UpstreamOptions{
@@ -210,37 +232,32 @@ func run() error {
 		EgressSource:          string(cfg.EgressSource),
 		ModelDiscoveryEnabled: cfg.ModelDiscoveryEnabled,
 		ModelCatalog:          modelCatalog,
-		UsageStore:            usageStore,
-		MaxRetries:            cfg.GatewayMaxRetries,
-		ProbeThresholdBytes:   cfg.GatewayProbeThresholdBytes,
-		ProbeMaxTokens:        cfg.GatewayProbeMaxTokens,
-		DisableProbe:          !cfg.GatewayProbeEnabled,
-		MaxRetryBodyBytes:     cfg.GatewayMaxRetryBodyBytes,
-		UpstreamTimeout:       cfg.GatewayUpstreamTimeout,
-		RotationWaitMax:       cfg.RotationWaitMax,
-		TimeoutRetryMax:       cfg.TimeoutRetryMax,
-		TimeoutBackoffBase:    cfg.TimeoutBackoffBase,
-		TimeoutBackoffMax:     cfg.TimeoutBackoffMax,
-		Metrics:               collector,
-		Logger:                gatewayLogger,
+		ModelDiscoveryFailed: func() bool {
+			return discoveryWorker != nil && discoveryWorker.Failed()
+		},
+		UsageStore:          usageStore,
+		MaxRetries:          cfg.GatewayMaxRetries,
+		ProbeThresholdBytes: cfg.GatewayProbeThresholdBytes,
+		ProbeMaxTokens:      cfg.GatewayProbeMaxTokens,
+		DisableProbe:        !cfg.GatewayProbeEnabled,
+		MaxRetryBodyBytes:   cfg.GatewayMaxRetryBodyBytes,
+		UpstreamTimeout:     cfg.GatewayUpstreamTimeout,
+		RotationWaitMax:     cfg.RotationWaitMax,
+		TimeoutRetryMax:     cfg.TimeoutRetryMax,
+		TimeoutBackoffBase:  cfg.TimeoutBackoffBase,
+		TimeoutBackoffMax:   cfg.TimeoutBackoffMax,
+		Metrics:             collector,
+		Logger:              gatewayLogger,
 	})
 	if err != nil {
 		return err
 	}
-	if cfg.ModelDiscoveryEnabled {
-		discoveryWorker, err := gateway.NewModelDiscovery(gateway.ModelDiscoveryOptions{
-			URL:          cfg.ModelDiscoveryURL,
-			Interval:     cfg.ModelDiscoveryInterval,
-			EgressMode:   string(cfg.EgressMode),
-			LeaseTimeout: cfg.RotationWaitMax,
-			Store:        modelCatalog,
-			Engine:       engine,
-			Logger:       gatewayLogger,
-		})
-		if err != nil {
-			return err
-		}
-		go discoveryWorker.Run(ctx)
+	if discoveryWorker != nil {
+		discoveryDone := runDiscovery(ctx, discoveryWorker.Run)
+		defer func() {
+			cancel()
+			<-discoveryDone
+		}()
 	}
 	if recycler != nil {
 		go func() {

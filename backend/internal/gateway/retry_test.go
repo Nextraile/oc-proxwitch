@@ -151,6 +151,49 @@ func TestRetryLoopNoLeaseReturns503_R17(t *testing.T) {
 	}
 }
 
+func TestGatewayStopsRetryingWhenBurnFails_R19_R22(t *testing.T) {
+	cases := []struct {
+		name    string
+		burnErr error
+	}{
+		{name: "failure cooldown", burnErr: rotation.ErrFailureCooldown},
+		{name: "stream wait timeout", burnErr: rotation.ErrStreamWaitTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream, upstreamRec := startBackend(t, func(w http.ResponseWriter, _ recordedRequest, _ int) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"quota"}`))
+			})
+			engine := newScriptedEngine(leaseForServer(t, "203.0.113.1", upstream))
+			engine.burnErr = tc.burnErr
+			gw, err := New(engine, Options{
+				Upstream:            testUpstreamOptions(),
+				MaxRetries:          5,
+				ProbeThresholdBytes: 1 << 20,
+				MaxRetryBodyBytes:   1 << 20,
+			})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+
+			res := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"big-pickle"}`))
+			gw.ServeHTTP(res, req)
+
+			if res.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", res.Code)
+			}
+			if got := len(upstreamRec.requests()); got != 1 {
+				t.Fatalf("upstream requests = %d, want 1 (stop after failed burn/rotation)", got)
+			}
+			if waits := engine.waitCount(); waits != 1 {
+				t.Fatalf("WaitForLease calls = %d, want 1 (no same-lease retry after burn failure)", waits)
+			}
+		})
+	}
+}
+
 func timeoutTestOptions(probeThreshold int64) Options {
 	return Options{
 		Upstream:            testUpstreamOptions(),
