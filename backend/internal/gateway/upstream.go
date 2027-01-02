@@ -336,6 +336,10 @@ func (u *Upstream) Target(path, rawQuery string) (string, EndpointFamily, error)
 	case "/v1/models":
 		return appendQuery(u.modelsURL, rawQuery), FamilyUnknown, nil
 	}
+	if strings.HasPrefix(path, "/v1/models/") {
+		suffix := strings.TrimPrefix(path, "/v1/models")
+		return appendQuery(u.modelsURL+suffix, rawQuery), FamilyUnknown, nil
+	}
 	if strings.HasPrefix(path, "/v1/") {
 		rest := strings.TrimPrefix(path, "/v1/")
 		return appendQuery(u.baseURL+"/"+rest, rawQuery), FamilyUnknown, nil

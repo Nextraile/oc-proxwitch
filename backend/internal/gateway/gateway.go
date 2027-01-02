@@ -37,6 +37,9 @@ type Options struct {
 	EgressMode   string
 	EgressSource string
 
+	ModelDiscoveryEnabled bool
+	ModelCatalog          ModelCatalogStore
+
 	MaxRetries          int
 	ProbeThresholdBytes int64
 	ProbeMaxTokens      int
@@ -69,6 +72,9 @@ func New(engine Engine, opts Options) (*Gateway, error) {
 	}
 	if opts.EgressMode == "" {
 		opts.EgressMode = "proxy"
+	}
+	if opts.ModelDiscoveryEnabled && opts.ModelCatalog == nil {
+		return nil, errors.New("gateway: model catalog store is required when model discovery is enabled")
 	}
 	if opts.MaxRetries <= 0 {
 		opts.MaxRetries = defaultMaxRetries
@@ -146,6 +152,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !strings.HasPrefix(r.URL.Path, "/v1/") {
 		http.NotFound(tracker, r)
+		return
+	}
+	if g.serveCachedModels(tracker, r) {
 		return
 	}
 	if r.Body != nil {

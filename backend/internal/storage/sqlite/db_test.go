@@ -80,6 +80,15 @@ func TestMigrateCreatesExactSchema(t *testing.T) {
 	}
 	assertColumns(t, "rotations", rotationCols, wantRotations)
 
+	catalogCols := tableColumns(t, db, "model_catalog")
+	wantCatalog := []column{
+		{name: "id", typ: "TEXT", notNull: 0, pk: 1},
+		{name: "protocol", typ: "TEXT", notNull: 0},
+		{name: "metadata_json", typ: "TEXT", notNull: 0},
+		{name: "discovered_at", typ: "INTEGER", notNull: 0},
+	}
+	assertColumns(t, "model_catalog", catalogCols, wantCatalog)
+
 	assertIndexColumn(t, db, "burned_ips", "expires_at")
 	assertIndexColumn(t, db, "rotations", "started_at")
 }
@@ -100,6 +109,12 @@ func TestMigrateIdempotent(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert rotations error = %v", err)
 	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO model_catalog (id, protocol, metadata_json, discovered_at) VALUES (?, ?, ?, ?)`,
+		"model-1", "openai", `{"id":"model-1"}`, 100,
+	); err != nil {
+		t.Fatalf("insert model_catalog error = %v", err)
+	}
 
 	if err := Migrate(ctx, db, migrationsDir()); err != nil {
 		t.Fatalf("second Migrate() error = %v", err)
@@ -108,15 +123,18 @@ func TestMigrateIdempotent(t *testing.T) {
 		t.Fatalf("third Migrate() error = %v", err)
 	}
 
-	var burnedCount, rotationCount int
+	var burnedCount, rotationCount, catalogCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM burned_ips`).Scan(&burnedCount); err != nil {
 		t.Fatalf("count burned_ips error = %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rotations`).Scan(&rotationCount); err != nil {
 		t.Fatalf("count rotations error = %v", err)
 	}
-	if burnedCount != 1 || rotationCount != 1 {
-		t.Fatalf("row counts after re-migration = burned:%d rotations:%d, want 1 and 1", burnedCount, rotationCount)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_catalog`).Scan(&catalogCount); err != nil {
+		t.Fatalf("count model_catalog error = %v", err)
+	}
+	if burnedCount != 1 || rotationCount != 1 || catalogCount != 1 {
+		t.Fatalf("row counts after re-migration = burned:%d rotations:%d model_catalog:%d, want 1, 1 and 1", burnedCount, rotationCount, catalogCount)
 	}
 }
 
