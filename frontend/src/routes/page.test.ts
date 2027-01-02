@@ -2,11 +2,11 @@ import { render, screen } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import Page from './+page.svelte';
-import { defaultEventStream, type EventStreamOptions } from '../lib/sse/events';
 import { burnedIPs } from '../lib/stores/burn';
 import { diagnostics } from '../lib/stores/diagnostics';
 import { rotations } from '../lib/stores/rotations';
 import { status } from '../lib/stores/status';
+import { dashboardSync } from '../lib/stores/sync';
 import { usage } from '../lib/stores/usage';
 
 function resetStores() {
@@ -46,17 +46,10 @@ function resetStores() {
   });
 }
 
-function mockDiagnostics() {
-  vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
-  vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
-  return vi.spyOn(diagnostics, 'refresh').mockResolvedValue(undefined);
-}
-
-function mockUsage() {
-  vi.spyOn(usage, 'start').mockImplementation(() => undefined);
-  vi.spyOn(usage, 'stop').mockImplementation(() => undefined);
-  vi.spyOn(usage, 'cancel').mockImplementation(() => undefined);
-  return vi.spyOn(usage, 'refresh').mockResolvedValue(undefined);
+function mockSync() {
+  const cleanup = vi.fn();
+  const start = vi.spyOn(dashboardSync, 'start').mockReturnValue(cleanup);
+  return { cleanup, start };
 }
 
 beforeEach(() => resetStores());
@@ -66,14 +59,8 @@ afterEach(() => {
 });
 
 describe('dashboard page', () => {
-  test('renders all blocks in order and refreshes on mount', async () => {
-    const refreshStatus = vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
-    const refreshBurns = vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
-    const refreshRotations = vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
-    const refreshDiagnostics = mockDiagnostics();
-    const refreshUsage = mockUsage();
-    const disconnect = vi.fn();
-    const connect = vi.spyOn(defaultEventStream, 'connect').mockReturnValue(disconnect);
+  test('renders all blocks in order and starts dashboard sync on mount', async () => {
+    const { start } = mockSync();
 
     render(Page);
     await Promise.resolve();
@@ -100,48 +87,19 @@ describe('dashboard page', () => {
     expect(screen.getByText('No burned IPs')).toBeInTheDocument();
     expect(screen.getByText('No rotations yet')).toBeInTheDocument();
     expect(screen.getByText('No token usage yet')).toBeInTheDocument();
-    expect(refreshStatus).toHaveBeenCalledTimes(1);
-    expect(refreshBurns).toHaveBeenCalledTimes(1);
-    expect(refreshRotations).toHaveBeenCalledTimes(1);
-    expect(refreshDiagnostics).toHaveBeenCalledTimes(1);
-    expect(refreshUsage).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
-  test('refetches stores on SSE reconnect and disconnects on unmount', async () => {
-    const refreshStatus = vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
-    const refreshBurns = vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
-    const refreshRotations = vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
-    const refreshDiagnostics = mockDiagnostics();
-    const refreshUsage = mockUsage();
-    let options: EventStreamOptions | undefined;
-    const disconnect = vi.fn();
-    vi.spyOn(defaultEventStream, 'connect').mockImplementation((connectOptions) => {
-      options = connectOptions;
-      return disconnect;
-    });
+  test('stops dashboard sync on unmount', () => {
+    const { cleanup } = mockSync();
     const { unmount } = render(Page);
-    await Promise.resolve();
-    expect(refreshStatus).toHaveBeenCalledTimes(1);
-    expect(options?.onReconnect).toBeTypeOf('function');
-    options?.onReconnect?.();
-    await Promise.resolve();
-    expect(refreshStatus).toHaveBeenCalledTimes(2);
-    expect(refreshBurns).toHaveBeenCalledTimes(2);
-    expect(refreshRotations).toHaveBeenCalledTimes(2);
-    expect(refreshDiagnostics).toHaveBeenCalledTimes(2);
-    expect(refreshUsage).toHaveBeenCalledTimes(2);
+
     unmount();
-    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
   test('shows a graceful backend unavailable message', async () => {
-    vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
-    vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
-    vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
-    mockDiagnostics();
-    mockUsage();
-    vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
+    mockSync();
     status.update((state) => ({ ...state, error: 'Failed to fetch' }));
     render(Page);
     const alerts = screen.getAllByRole('alert');
@@ -149,12 +107,7 @@ describe('dashboard page', () => {
   });
 
   test('leaves existing store state intact during initial render', async () => {
-    vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
-    vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
-    vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
-    mockDiagnostics();
-    mockUsage();
-    vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
+    mockSync();
     status.update((state) => ({
       ...state,
       activeIp: '203.0.113.10',

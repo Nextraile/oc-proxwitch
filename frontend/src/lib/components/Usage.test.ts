@@ -15,9 +15,6 @@ const initialState: UsageState = {
 
 beforeEach(() => {
   usage.set({ ...initialState });
-  vi.spyOn(usage, 'start').mockImplementation(() => undefined);
-  vi.spyOn(usage, 'stop').mockImplementation(() => undefined);
-  vi.spyOn(usage, 'cancel').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -74,15 +71,15 @@ describe('Usage', () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  test('starts polling on mount and stops/cancels on unmount', () => {
+  test('does not own polling lifecycle in the component', () => {
     const start = vi.spyOn(usage, 'start');
     const stop = vi.spyOn(usage, 'stop');
     const cancel = vi.spyOn(usage, 'cancel');
     const { unmount } = render(Usage);
 
-    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
     unmount();
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
   });
 });

@@ -5,11 +5,11 @@
   import RotationList from '../lib/components/RotationList.svelte';
   import StatusCard from '../lib/components/StatusCard.svelte';
   import Usage from '../lib/components/Usage.svelte';
-  import { defaultEventStream } from '../lib/sse/events';
   import { burnedIPs } from '../lib/stores/burn';
   import { diagnostics } from '../lib/stores/diagnostics';
   import { rotations } from '../lib/stores/rotations';
   import { status } from '../lib/stores/status';
+  import { dashboardSync } from '../lib/stores/sync';
   import { usage } from '../lib/stores/usage';
 
   let backendIssue = $derived(
@@ -18,24 +18,7 @@
     ),
   );
 
-  async function refreshAll(): Promise<void> {
-    await Promise.all([
-      status.refresh(),
-      burnedIPs.refresh(),
-      rotations.refresh(),
-      diagnostics.refresh(),
-      usage.refresh(),
-    ]);
-  }
-
-  onMount(() => {
-    void refreshAll();
-    return defaultEventStream.connect({
-      onReconnect: () => {
-        void refreshAll();
-      },
-    });
-  });
+  onMount(() => dashboardSync.start());
 </script>
 
 <div class="dashboard">

@@ -1,15 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { formatTokensPerSecond } from '../format';
   import { usage } from '../stores/usage';
-
-  onMount(() => {
-    usage.start();
-    return () => {
-      usage.stop();
-      usage.cancel();
-    };
-  });
 </script>
 
 <section class="usage" aria-labelledby="usage-heading" aria-busy={$usage.loading}>

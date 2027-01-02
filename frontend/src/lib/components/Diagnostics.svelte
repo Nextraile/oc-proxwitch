@@ -1,12 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { formatDuration } from '../format';
   import { diagnostics } from '../stores/diagnostics';
-
-  onMount(() => {
-    diagnostics.start();
-    return () => diagnostics.stop();
-  });
 </script>
 
 <section class="diagnostics" aria-labelledby="diagnostics-heading" aria-busy={$diagnostics.loading}>

@@ -21,8 +21,6 @@ const initialState: DiagnosticsState = {
 
 beforeEach(() => {
   diagnostics.set({ ...initialState });
-  vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
-  vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -99,13 +97,13 @@ describe('Diagnostics', () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  test('starts polling on mount and stops on unmount', () => {
+  test('does not own polling lifecycle in the component', () => {
     const start = vi.spyOn(diagnostics, 'start');
     const stop = vi.spyOn(diagnostics, 'stop');
     const { unmount } = render(Diagnostics);
 
-    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
     unmount();
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
   });
 });
