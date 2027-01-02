@@ -159,7 +159,15 @@ type usageFields struct {
 	OutputTokens     *int `json:"output_tokens"`
 }
 
+const maxStreamUsageLineBytes = 1 << 20
+
 type usageEnvelope struct {
+	Usage    json.RawMessage `json:"usage"`
+	Message  json.RawMessage `json:"message"`
+	Response json.RawMessage `json:"response"`
+}
+
+type nestedUsageEnvelope struct {
 	Usage json.RawMessage `json:"usage"`
 }
 
@@ -216,11 +224,47 @@ func parseUsageEnvelope(data []byte) (usageFields, bool) {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return usageFields{}, false
 	}
-	if len(envelope.Usage) == 0 || bytes.Equal(bytes.TrimSpace(envelope.Usage), []byte("null")) {
-		return usageFields{}, false
-	}
 	var fields usageFields
-	if err := json.Unmarshal(envelope.Usage, &fields); err != nil {
+	parsed := false
+	merge := func(raw json.RawMessage) {
+		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return
+		}
+		var part usageFields
+		if err := json.Unmarshal(raw, &part); err != nil {
+			return
+		}
+		parsed = true
+		if part.PromptTokens != nil {
+			fields.PromptTokens = part.PromptTokens
+		}
+		if part.CompletionTokens != nil {
+			fields.CompletionTokens = part.CompletionTokens
+		}
+		if part.TotalTokens != nil {
+			fields.TotalTokens = part.TotalTokens
+		}
+		if part.InputTokens != nil {
+			fields.InputTokens = part.InputTokens
+		}
+		if part.OutputTokens != nil {
+			fields.OutputTokens = part.OutputTokens
+		}
+	}
+	nested := func(raw json.RawMessage) json.RawMessage {
+		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return nil
+		}
+		var env nestedUsageEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil
+		}
+		return env.Usage
+	}
+	merge(envelope.Usage)
+	merge(nested(envelope.Message))
+	merge(nested(envelope.Response))
+	if !parsed {
 		return usageFields{}, false
 	}
 	return fields, true
@@ -240,12 +284,22 @@ func parseUsageOpenAI(body []byte) (Usage, bool) {
 }
 
 type streamUsageObserver struct {
-	pending []byte
-	acc     usageAccumulator
-	found   bool
+	pending    []byte
+	discarding bool
+	acc        usageAccumulator
+	found      bool
 }
 
 func (o *streamUsageObserver) Write(p []byte) (int, error) {
+	n := len(p)
+	if o.discarding {
+		idx := bytes.IndexByte(p, '\n')
+		if idx < 0 {
+			return n, nil
+		}
+		o.discarding = false
+		p = p[idx+1:]
+	}
 	o.pending = append(o.pending, p...)
 	for {
 		idx := bytes.IndexByte(o.pending, '\n')
@@ -254,9 +308,16 @@ func (o *streamUsageObserver) Write(p []byte) (int, error) {
 		}
 		line := o.pending[:idx]
 		o.pending = o.pending[idx+1:]
+		if len(line) > maxStreamUsageLineBytes {
+			continue
+		}
 		o.handleLine(line)
 	}
-	return len(p), nil
+	if len(o.pending) > maxStreamUsageLineBytes {
+		o.pending = nil
+		o.discarding = true
+	}
+	return n, nil
 }
 
 func (o *streamUsageObserver) handleLine(line []byte) {
@@ -279,7 +340,8 @@ func (o *streamUsageObserver) handleLine(line []byte) {
 }
 
 func (o *streamUsageObserver) finish() {
-	if len(o.pending) == 0 {
+	if o.discarding || len(o.pending) == 0 || len(o.pending) > maxStreamUsageLineBytes {
+		o.pending = nil
 		return
 	}
 	line := o.pending

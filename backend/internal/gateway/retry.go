@@ -15,13 +15,15 @@ import (
 	"rotator/backend/internal/rotation"
 )
 
-func (g *Gateway) burnAndRotate(ctx context.Context, ip string, reason domain.BurnReason) {
+func (g *Gateway) burnAndRotate(ctx context.Context, ip string, reason domain.BurnReason) error {
 	if reason == "" {
 		reason = domain.BurnReasonConnectionFailed
 	}
 	if err := g.engine.BurnAndRotateAsync(ctx, ip, reason); err != nil {
 		g.logger.WarnContext(ctx, "gateway burn failed", "ip", ip, "reason", reason, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (g *Gateway) logAttemptError(ctx context.Context, lease rotation.Lease, plan *RequestPlan, reason domain.BurnReason, err error) {
@@ -92,7 +94,11 @@ func (g *Gateway) registerAttemptFailure(
 	attempts *int,
 	probeAttempt bool,
 ) bool {
-	g.burnAndRotate(ctx, lease.IP, reason)
+	if err := g.burnAndRotate(ctx, lease.IP, reason); err != nil {
+		g.metrics.IncGatewayRetry(metrics.GatewayRetryFailed)
+		writeServiceUnavailable(w)
+		return false
+	}
 	if !probeAttempt && body.overflow {
 		g.metrics.IncGatewayRetry(metrics.GatewayRetryFailed)
 		writeServiceUnavailable(w)

@@ -65,6 +65,12 @@ func (s *memCatalogStore) syncCount() int {
 	return len(s.syncs)
 }
 
+func (s *memCatalogStore) listCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listCalls
+}
+
 func (s *memCatalogStore) lastSync() []CatalogModel {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,6 +425,115 @@ func TestModelsSchemaOpenAICompatible(t *testing.T) {
 	}
 	if calls := store.listCalls; calls != 2 {
 		t.Fatalf("catalog list calls = %d, want 2", calls)
+	}
+}
+
+func TestModelsFallbackOnDiscoveryFailure_A1(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"upstream-model","object":"model","created":1,"owned_by":"upstream"}]}`)
+	}))
+	defer upstream.Close()
+	upstreamOpts := UpstreamOptions{
+		BaseURL:      upstream.URL + "/openai/v1",
+		AnthropicURL: upstream.URL + "/anthropic/v1/messages",
+		ModelsURL:    upstream.URL + "/models",
+	}
+	engine := newScriptedEngine(leaseForServer(t, "203.0.113.1", upstream))
+	store := &memCatalogStore{models: []CatalogModel{{ID: "cached", MetadataJSON: `{"id":"cached"}`, DiscoveredAt: 1}}}
+	var failed atomic.Bool
+	gw, err := New(engine, Options{
+		Upstream:              upstreamOpts,
+		EgressMode:            "proxy",
+		ModelDiscoveryEnabled: true,
+		ModelCatalog:          store,
+		ModelDiscoveryFailed:  failed.Load,
+		ProbeThresholdBytes:   1 << 20,
+		Logger:                quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	failed.Store(true)
+	for _, path := range []string{"/v1/models", "/v1/models/cached"} {
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "upstream-model") {
+			t.Fatalf("GET %s on discovery failure = %d %s, want upstream pass-through", path, rec.Code, rec.Body.String())
+		}
+	}
+	if calls := store.listCount(); calls != 0 {
+		t.Fatalf("catalog list calls on discovery failure = %d, want 0", calls)
+	}
+
+	failed.Store(false)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"cached"`) {
+		t.Fatalf("GET /v1/models after recovery = %d %s, want cached list", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models/cached", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"cached"`) {
+		t.Fatalf("GET /v1/models/cached after recovery = %d %s, want cached model", rec.Code, rec.Body.String())
+	}
+}
+
+func TestModelDiscoveryFailedState_A1(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"down"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"id":"alpha","protocol":"openai"}]}`)
+	}))
+	defer srv.Close()
+	store := NewSQLModelCatalogStore(openModelTestDB(t))
+	worker, err := NewModelDiscovery(ModelDiscoveryOptions{
+		URL:        "http://models.test/v1/models",
+		EgressMode: "proxy",
+		Store:      store,
+		Engine:     newScriptedEngine(leaseForServer(t, "203.0.113.1", srv)),
+		Logger:     quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewModelDiscovery() error = %v", err)
+	}
+	if worker.Failed() {
+		t.Fatal("Failed() before first run = true, want false")
+	}
+	if err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("initial RunOnce() error = %v", err)
+	}
+	if worker.Failed() {
+		t.Fatal("Failed() after success = true, want false")
+	}
+
+	fail.Store(true)
+	if err := worker.RunOnce(context.Background()); err == nil {
+		t.Fatal("RunOnce() during fetch failure error = nil, want error")
+	}
+	if !worker.Failed() {
+		t.Fatal("Failed() after fetch failure = false, want true")
+	}
+	active, err := store.List(context.Background())
+	if err != nil {
+		t.Fatalf("List() after failure error = %v", err)
+	}
+	if len(active) != 1 || active[0].ID != "alpha" {
+		t.Fatalf("catalog rows after failure = %+v, want alpha retained", active)
+	}
+
+	fail.Store(false)
+	if err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("recovery RunOnce() error = %v", err)
+	}
+	if worker.Failed() {
+		t.Fatal("Failed() after recovery = true, want false")
 	}
 }
 

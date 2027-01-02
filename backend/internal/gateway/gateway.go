@@ -40,6 +40,7 @@ type Options struct {
 
 	ModelDiscoveryEnabled bool
 	ModelCatalog          ModelCatalogStore
+	ModelDiscoveryFailed  func() bool
 	UsageStore            UsageStore
 
 	MaxRetries          int

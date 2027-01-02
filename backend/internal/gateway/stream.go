@@ -68,7 +68,7 @@ func (g *Gateway) streamResponse(
 			finishStream()
 			reason := classifyGatewayError(readErr)
 			g.logAttemptError(ctx, lease, plan, reason, readErr)
-			g.burnAndRotate(ctx, lease.IP, reason)
+			_ = g.burnAndRotate(ctx, lease.IP, reason)
 			_ = resp.Body.Close()
 			panic(http.ErrAbortHandler)
 		}

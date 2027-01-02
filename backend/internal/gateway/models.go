@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"rotator/backend/internal/rotation"
@@ -141,6 +142,7 @@ type ModelDiscovery struct {
 	engine       LeaseWaiter
 	now          func() time.Time
 	logger       *slog.Logger
+	failed       atomic.Bool
 }
 
 // NewModelDiscovery creates a model discovery worker.
@@ -195,6 +197,11 @@ func NewModelDiscovery(opts ModelDiscoveryOptions) (*ModelDiscovery, error) {
 	}, nil
 }
 
+// Failed reports whether the most recent discovery run failed.
+func (w *ModelDiscovery) Failed() bool {
+	return w.failed.Load()
+}
+
 // Run performs an immediate discovery then repeats on the configured interval
 // until ctx is canceled.
 func (w *ModelDiscovery) Run(ctx context.Context) {
@@ -214,10 +221,15 @@ func (w *ModelDiscovery) Run(ctx context.Context) {
 // RunOnce fetches and syncs the model catalog once, logging failures as warnings.
 func (w *ModelDiscovery) RunOnce(ctx context.Context) error {
 	err := w.discover(ctx)
-	if err != nil && ctx.Err() == nil {
-		w.logger.WarnContext(ctx, "model discovery failed", "error", err)
+	if err != nil {
+		w.failed.Store(true)
+		if ctx.Err() == nil {
+			w.logger.WarnContext(ctx, "model discovery failed", "error", err)
+		}
+		return err
 	}
-	return err
+	w.failed.Store(false)
+	return nil
 }
 
 func (w *ModelDiscovery) discover(ctx context.Context) error {
@@ -374,6 +386,9 @@ func (g *Gateway) serveCachedModels(w http.ResponseWriter, r *http.Request) bool
 	}
 	path := r.URL.Path
 	if path != "/v1/models" && !strings.HasPrefix(path, "/v1/models/") {
+		return false
+	}
+	if g.opts.ModelDiscoveryFailed != nil && g.opts.ModelDiscoveryFailed() {
 		return false
 	}
 	models, err := g.opts.ModelCatalog.List(r.Context())
