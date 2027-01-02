@@ -144,6 +144,50 @@ response has a different shape, record the gap without transforming it and
 note it in the live-verification section of
 [`upstream-contract.md`](../spec/architecture/upstream-contract.md#live-verification).
 
+## Operational endpoints and dashboard
+
+Check the local operational endpoints after a lease is active:
+
+```bash
+curl -sS -i "http://localhost:${ROTATOR_PORT:-8787}/health/egress"
+curl -sS -i "http://localhost:${ROTATOR_PORT:-8787}/health/ready"
+curl -sS "http://localhost:${ROTATOR_PORT:-8787}/usage"
+```
+
+- `/health/egress` returns 200 with `status:"ok"` when a lease is active and the
+  provider is healthy, 503 `degraded` otherwise. Fields: `active_ip`,
+  `egress_source`, `lease_age_seconds`, `direct_egress`. Provider health uses
+  wrapper-local `/_status` or manual proxy-file/TCP checks only (no OpenCode
+  probe; R14).
+- `/health/ready` returns 200 only when a lease is active, egress is not direct,
+  the provider is healthy, and trace verification is disabled or cached
+  `TraceChecked && TraceVerified` is true; otherwise 503. With
+  `WARP_VERIFY_TRACE=true`, readiness stays 503 until a successful trace
+  verification is cached; handlers never call Cloudflare or OpenCode. See
+  [deployment](../spec/architecture/deployment.md#operational-endpoints-and-behavior).
+- `/usage` returns 200 operational JSON (`window_seconds`, `generated_at`,
+  `today`, `by_model`, `recent` with `tokens_per_second`). After the chat request
+  above, confirm request/token totals update; missing usage is debug-logged only
+  and never fails a request.
+- Open the dashboard (`FRONTEND_PORT`, default `5173`). The Diagnostics panel
+  polls `/health/egress` and `/health/ready` every 5s and refreshes on SSE
+  `ip.activated`: host IP comes from `window.location.hostname`, egress IP from
+  `/health/egress.active_ip`, with source, lease age, tunnel state, and a red
+  alert when `direct_egress` is true. A 503 or degraded response renders quietly
+  without console errors. The Usage panel polls `/usage` every 5s and shows
+  today totals, per-model breakdown, and recent tokens/second.
+- Model discovery: with `MODEL_DISCOVERY_ENABLED=true` (default) and a populated
+  cache, `/v1/models` serves the cached OpenAI list and `/v1/models/{id}` serves
+  cached hits; a cache miss, disabled discovery, empty cache, or fetch failure
+  falls through to upstream pass-through. Cache semantics are defined in the
+  [upstream contract](../spec/architecture/upstream-contract.md#model-list);
+  do not fabricate model-list results here.
+- Experimental recycle: keep `AUTO_RECYCLE_ENABLED=false` for verification.
+  Machine-id regeneration and the recycle mechanism are unverified; if enabled
+  locally for a smoke, `.recycle_requested` appears beside `ROTATOR_DB_PATH`
+  only after the threshold and idle, and `make recycle-check` inspects/removes it
+  (see [deployment](../spec/architecture/deployment.md#operational-endpoints-and-behavior)).
+
 ## Interpreting results
 
 | Result | Meaning | Action |
@@ -222,5 +266,10 @@ including the `/v1/models` shape check and any gap.
 | [ ] | Static mode (`WARP_ROTATE_MODE=static`) fail-fast understood. | Second acquisition fails with the documented single-IP error; no periodic rotation. |
 | [ ] | Chat request sent with explicit `"model":"big-pickle"`. | Status interpreted with the table above; body was not rewritten. |
 | [ ] | Logs present under `logs/backend/` and `logs/frontend.log`. | Expected module entries exist; no log files staged by git. |
+| [ ] | `/health/egress` and `/health/ready` checked. | `/health/egress` 200 `ok` with `active_ip`/source/age; `/health/ready` 200 only when non-direct/healthy/trace satisfied; 503 understood as degraded. |
+| [ ] | `/usage` checked after a real request. | 200 JSON with `today`, `by_model`, and `recent.tokens_per_second`; totals update without failing requests. |
+| [ ] | Dashboard Diagnostics and Usage panels checked. | Host vs egress IP differ, direct-egress alert renders, 503 degrades quietly, usage totals and recent tok/s show. |
+| [ ] | Model discovery behavior checked or disabled explained. | Cached `/v1/models`/`/v1/models/{id}` when enabled and populated; pass-through on cache miss/empty/error/disabled per `upstream-contract.md`. |
+| [ ] | Recycle kept disabled or `make recycle-check` understood. | No machine-id regeneration claimed; flag absent unless enabled and threshold+idle reached. |
 | [ ] | Live test run or explicitly skipped. | Actual statuses and `/v1/models` shape/gap recorded in `upstream-contract.md`, or explicit not-run reason. |
 | [ ] | Result recorded honestly. | Pass only for `200`; report `429`, `403`, `5xx`, or gaps without inventing data. |
