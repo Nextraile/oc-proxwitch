@@ -167,6 +167,7 @@ func startApp(t *testing.T, opts appOptions) *testApp {
 		EgressSource:    "manual",
 		EgressMode:      "proxy",
 	})
+	usageHandler := handler.NewUsageHandler(handler.UsageOptions{Now: time.Now})
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
 		t.Fatalf("sse.NewHub() error = %v", err)
@@ -187,6 +188,7 @@ func startApp(t *testing.T, opts appOptions) *testApp {
 		GetHealth:       metricsHandler.Health,
 		GetHealthEgress: healthHandler.GetEgress,
 		GetHealthReady:  healthHandler.GetReady,
+		GetUsage:        usageHandler.Get,
 	}, api.Options{
 		AllowedOrigins: []string{"http://localhost:5173"},
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),

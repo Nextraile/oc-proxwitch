@@ -161,6 +161,7 @@ func run() error {
 	})
 
 	collector := metrics.New()
+	usageStore := gateway.NewSQLUsageStore(db)
 	var modelCatalog gateway.ModelCatalogStore
 	if cfg.ModelDiscoveryEnabled {
 		modelCatalog = gateway.NewSQLModelCatalogStore(db)
@@ -178,6 +179,7 @@ func run() error {
 		EgressSource:          string(cfg.EgressSource),
 		ModelDiscoveryEnabled: cfg.ModelDiscoveryEnabled,
 		ModelCatalog:          modelCatalog,
+		UsageStore:            usageStore,
 		MaxRetries:            cfg.GatewayMaxRetries,
 		ProbeThresholdBytes:   cfg.GatewayProbeThresholdBytes,
 		ProbeMaxTokens:        cfg.GatewayProbeMaxTokens,
@@ -239,6 +241,43 @@ func run() error {
 		WarpVerifyTrace: cfg.WarpVerifyTrace,
 		Now:             time.Now,
 	})
+	usageHandler := handler.NewUsageHandler(handler.UsageOptions{
+		Now: time.Now,
+		Today: func(ctx context.Context, since int64) (handler.UsageTotals, error) {
+			totals, err := usageStore.Today(ctx, since)
+			return handler.UsageTotals{
+				PromptTokens:     totals.PromptTokens,
+				CompletionTokens: totals.CompletionTokens,
+				TotalTokens:      totals.TotalTokens,
+				Requests:         totals.Requests,
+			}, err
+		},
+		ByModel: func(ctx context.Context, since int64) ([]handler.UsageModel, error) {
+			models, err := usageStore.ByModel(ctx, since)
+			if err != nil {
+				return nil, err
+			}
+			rows := make([]handler.UsageModel, 0, len(models))
+			for _, model := range models {
+				rows = append(rows, handler.UsageModel{
+					Model:            model.Model,
+					PromptTokens:     model.PromptTokens,
+					CompletionTokens: model.CompletionTokens,
+					TotalTokens:      model.TotalTokens,
+					Requests:         model.Requests,
+				})
+			}
+			return rows, nil
+		},
+		Recent: func(ctx context.Context, since int64) (handler.UsageRecent, error) {
+			recent, err := usageStore.Recent(ctx, since)
+			return handler.UsageRecent{
+				TotalTokens: recent.TotalTokens,
+				Requests:    recent.Requests,
+				DurationMS:  recent.DurationMS,
+			}, err
+		},
+	})
 
 	hub, err := sse.NewHub(eventBus, sse.Options{})
 	if err != nil {
@@ -270,6 +309,7 @@ func run() error {
 		GetHealth:       metricsHandler.Health,
 		GetHealthEgress: healthHandler.GetEgress,
 		GetHealthReady:  healthHandler.GetReady,
+		GetUsage:        usageHandler.Get,
 		Gateway:         gatewayHandler.Handler(),
 	}, api.Options{
 		AllowedOrigins: cfg.CORSAllowedOrigins,
