@@ -112,6 +112,10 @@ type Config struct {
 	OpenCodeClientVersion string
 	OpenCodeDefaultModel  string
 
+	ModelDiscoveryEnabled  bool
+	ModelDiscoveryInterval time.Duration
+	ModelDiscoveryURL      string
+
 	GatewayMaxRetries          int
 	GatewayProbeThresholdBytes int64
 	GatewayProbeMaxTokens      int
@@ -153,6 +157,8 @@ const (
 	defaultOpenCodeAPIKey             = "public"
 	defaultOpenCodeClientVersion      = "2.6.7"
 	defaultOpenCodeDefaultModel       = "big-pickle"
+	defaultModelDiscoveryEnabled      = "true"
+	defaultModelDiscoveryIntervalSecs = "300"
 	defaultGatewayMaxRetries          = "7"
 	defaultGatewayProbeThresholdBytes = "102400"
 	defaultGatewayProbeMaxTokens      = "1"
@@ -288,6 +294,20 @@ func Load() (Config, error) {
 	cfg.OpenCodeAPIKey = envOr("OPENCODE_API_KEY", defaultOpenCodeAPIKey)
 	cfg.OpenCodeClientVersion = envOr("OPENCODE_CLIENT_VERSION", defaultOpenCodeClientVersion)
 	cfg.OpenCodeDefaultModel = envOr("OPENCODE_DEFAULT_MODEL", defaultOpenCodeDefaultModel)
+
+	cfg.ModelDiscoveryEnabled, err = boolFromEnv("MODEL_DISCOVERY_ENABLED", defaultModelDiscoveryEnabled)
+	if err != nil {
+		return Config{}, err
+	}
+	discoveryIntervalSecs, err := positiveIntFromEnv("MODEL_DISCOVERY_INTERVAL_SECONDS", defaultModelDiscoveryIntervalSecs)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ModelDiscoveryInterval = time.Duration(discoveryIntervalSecs) * time.Second
+	cfg.ModelDiscoveryURL = envOr("MODEL_DISCOVERY_URL", cfg.OpenCodeModelsURL)
+	if err := validateHTTPURL("MODEL_DISCOVERY_URL", cfg.ModelDiscoveryURL); err != nil {
+		return Config{}, err
+	}
 
 	cfg.GatewayMaxRetries, err = positiveIntFromEnv("GATEWAY_MAX_RETRIES", defaultGatewayMaxRetries)
 	if err != nil {

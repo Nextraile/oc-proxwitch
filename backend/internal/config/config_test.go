@@ -42,6 +42,9 @@ var configEnvKeys = []string{
 	"OPENCODE_API_KEY",
 	"OPENCODE_CLIENT_VERSION",
 	"OPENCODE_DEFAULT_MODEL",
+	"MODEL_DISCOVERY_ENABLED",
+	"MODEL_DISCOVERY_INTERVAL_SECONDS",
+	"MODEL_DISCOVERY_URL",
 	"GATEWAY_MAX_RETRIES",
 	"GATEWAY_PROBE_THRESHOLD_BYTES",
 	"GATEWAY_PROBE_MAX_TOKENS",
@@ -171,6 +174,15 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.OpenCodeDefaultModel != "big-pickle" {
 		t.Errorf("OpenCodeDefaultModel = %q, want big-pickle", cfg.OpenCodeDefaultModel)
 	}
+	if !cfg.ModelDiscoveryEnabled {
+		t.Error("ModelDiscoveryEnabled = false, want true")
+	}
+	if cfg.ModelDiscoveryInterval != 300*time.Second {
+		t.Errorf("ModelDiscoveryInterval = %v, want 300s", cfg.ModelDiscoveryInterval)
+	}
+	if cfg.ModelDiscoveryURL != "https://opencode.ai/inference/v1/models" {
+		t.Errorf("ModelDiscoveryURL = %q, want OPENCODE_MODELS_URL default", cfg.ModelDiscoveryURL)
+	}
 	if cfg.GatewayMaxRetries != 7 {
 		t.Errorf("GatewayMaxRetries = %d, want 7", cfg.GatewayMaxRetries)
 	}
@@ -207,6 +219,9 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("WARP_ROTATE_TOKEN", "secret-token")
 	t.Setenv("WARP_ROTATE_COOLDOWN", "20")
 	t.Setenv("WARP_VERIFY_TRACE", "true")
+	t.Setenv("MODEL_DISCOVERY_ENABLED", "false")
+	t.Setenv("MODEL_DISCOVERY_INTERVAL_SECONDS", "45")
+	t.Setenv("MODEL_DISCOVERY_URL", "http://127.0.0.1:9999/discovery/models")
 	t.Setenv("MANUAL_PROXY_FILE", "/tmp/proxies.txt")
 	t.Setenv("ROTATION_MAX_ATTEMPTS", "7")
 	t.Setenv("ROTATION_MIN_INTERVAL_MS", "250")
@@ -335,6 +350,15 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.OpenCodeDefaultModel != "test-model" {
 		t.Errorf("OpenCodeDefaultModel = %q, want test-model", cfg.OpenCodeDefaultModel)
+	}
+	if cfg.ModelDiscoveryEnabled {
+		t.Error("ModelDiscoveryEnabled = true, want false")
+	}
+	if cfg.ModelDiscoveryInterval != 45*time.Second {
+		t.Errorf("ModelDiscoveryInterval = %v, want 45s", cfg.ModelDiscoveryInterval)
+	}
+	if cfg.ModelDiscoveryURL != "http://127.0.0.1:9999/discovery/models" {
+		t.Errorf("ModelDiscoveryURL = %q", cfg.ModelDiscoveryURL)
 	}
 	if cfg.GatewayMaxRetries != 3 {
 		t.Errorf("GatewayMaxRetries = %d, want 3", cfg.GatewayMaxRetries)
@@ -553,6 +577,11 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "upstream url missing", key: "OPENCODE_UPSTREAM_URL", value: " "},
 		{name: "upstream url invalid", key: "OPENCODE_UPSTREAM_URL", value: "ftp://bad"},
 		{name: "models url invalid", key: "OPENCODE_MODELS_URL", value: "ftp://bad"},
+		{name: "model discovery enabled invalid", key: "MODEL_DISCOVERY_ENABLED", value: "maybe"},
+		{name: "model discovery interval zero", key: "MODEL_DISCOVERY_INTERVAL_SECONDS", value: "0"},
+		{name: "model discovery interval negative", key: "MODEL_DISCOVERY_INTERVAL_SECONDS", value: "-1"},
+		{name: "model discovery interval not integer", key: "MODEL_DISCOVERY_INTERVAL_SECONDS", value: "abc"},
+		{name: "model discovery url invalid", key: "MODEL_DISCOVERY_URL", value: "ftp://bad"},
 		{name: "gateway max retries zero", key: "GATEWAY_MAX_RETRIES", value: "0"},
 		{name: "probe threshold zero", key: "GATEWAY_PROBE_THRESHOLD_BYTES", value: "0"},
 		{name: "probe max tokens zero", key: "GATEWAY_PROBE_MAX_TOKENS", value: "0"},
