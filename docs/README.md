@@ -15,9 +15,9 @@ belongs, use the decision tree below.
 | Project entry point | `README.md` (root) | What the project is, quickstart | Overview, quickstart, features, config summary, troubleshooting | Architecture detail, full API reference, R# rules, rationale |
 | Contributor workflow | `CONTRIBUTING.md` | How to contribute | Setup, dev workflow, test commands, commit/PR conventions, dependency policy | Business rules, architecture, API schema |
 | Agent behavior | `AGENTS.md` | How agents must work | Non-negotiables, navigation map, commands, verification checklist, ambiguity protocol | Project knowledge, workflows, rule details |
-| Business rules | `docs/spec/business-rules/` | What the system must do | Actors, R1–R18, enums, defaults, flows | Rationale, module structure |
+| Business rules | `docs/spec/business-rules/` | What the system must do | Actors, R1–R22, enums, defaults, flows | Rationale, module structure |
 | Architecture | `docs/spec/architecture/` | How the system is built | Layout, module map, boundaries, async model, SSE, deploy, DB, tests | Business rules, rationale |
-| Decisions | `docs/spec/decisions/` | Why things are the way they are | ADR: context, options, decision, rationale (D1–D16) | "What" — that's architecture |
+| Decisions | `docs/spec/decisions/` | Why things are the way they are | ADR: context, options, decision, rationale (D1–D18) | "What" — that's architecture |
 | Tasks | `docs/spec/tasks/` | Executable work items | Dependencies, deliverables, acceptance criteria | How to execute (link to AGENTS) |
 | Operations | `docs/operations/` | How to verify and operate a deployment | Verification procedures, prerequisites, checklists | Business rules, API contract, rationale |
 | API contract | `api/openapi.yaml` | API surface | Endpoints, schemas, error shapes, event payloads | Business narrative, rationale |
@@ -57,7 +57,7 @@ Each fact lives in exactly one place. If another file needs it, it
 
 | Fact | Home | Referenced from |
 | :--- | :--- | :--- |
-| Business rule R1–R18 | `business-rules/` | `architecture/`, `tasks/`, `AGENTS.md` (by R#) |
+| Business rule R1–R22 | `business-rules/` | `architecture/`, `tasks/`, `AGENTS.md` (by R#) |
 | Burn reason enum | `business-rules/reason-enum.md` | `api/openapi.yaml` (schema), `architecture/` |
 | TTL defaults | `business-rules/ttl-defaults.md` | `.env.example`, `architecture/database.md` |
 | Module list & boundaries | `architecture/module-map.md` | `AGENTS.md`, `architecture/dependency-direction.md` |

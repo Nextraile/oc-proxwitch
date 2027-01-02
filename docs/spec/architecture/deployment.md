@@ -12,7 +12,9 @@
 
 ## Compose deployment
 
-Run from the repository root with `.env` copied from `.env.example`:
+Run from the repository root. Compose loads `.env.example` and an optional
+`.env`; copy `.env` from `.env.example` when using `--env-file .env` below
+(omit the flag when `.env` does not exist):
 
 ```bash
 # Default: manual proxy file fallback (no WARP wrapper container)
@@ -68,9 +70,11 @@ with no internal retry loop:
 | `/health` | `GET` | Wrapper health (`status`, `warp_connected`); used by Compose healthcheck and entrypoint only. |
 
 Cooldown is shared through `WARP_ROTATE_COOLDOWN`; `WARP_ROTATE_TOKEN` is
-optional and empty by default (no auth header sent when empty). No standalone
-upstream probe and no periodic rotation are added (R11, R14), and the gateway
-performs no account-level fallback (R15). Retries are bounded by R13.
+optional and empty by default (no auth header sent when empty). Wrapper
+control requests use a 60s HTTP timeout, provider health checks are bounded at
+2s, and trace verification uses a 10s timeout. No standalone upstream probe
+and no periodic rotation are added (R11, R14), and the gateway performs no
+account-level fallback (R15). Retries are bounded by R13.
 
 ### Modes and precedence
 
@@ -144,8 +148,8 @@ validator and are not JSON:API resources or `api/openapi.yaml` changes.
 - `GET /health/egress` — 200 when a lease is active and the egress provider is
   healthy, 503 otherwise. JSON: `status` (`ok|degraded`), `active_ip`,
   `egress_source`, `lease_age_seconds`, `direct_egress`. Provider health uses
-  wrapper-local `/_status` or manual proxy-file/TCP checks only (no OpenCode
-  probe; R14).
+  wrapper-local `/_status` or manual proxy-file/TCP checks only, bounded at 2s
+  (no OpenCode probe; R14).
 - `GET /health/ready` — 200 when a lease is active, egress is not direct, the
   provider is healthy, and (`WARP_VERIFY_TRACE=false` default or cached
   `TraceChecked && TraceVerified`). 503 otherwise. JSON: `status`, `tunnel`,
@@ -159,23 +163,23 @@ validator and are not JSON:API resources or `api/openapi.yaml` changes.
 
 ### Task 30–38 operational behavior
 
-- **Stream safety (T30):** an active SSE stream delays triggered rotations up
-  to `ROTATION_WAIT_MAX_MS`; timeout aborts without burn/event. A mid-stream
-  failure releases the stream before burn and rotation.
+- **Stream safety (T30):** an active SSE stream delays triggered rotations and
+  burns up to `ROTATION_WAIT_MAX_MS`; timeout returns without job insert,
+  event, or burn. A mid-stream failure releases the stream before burn and
+  rotation.
 - **Fail-closed egress (T31):** `EGRESS_MODE=proxy` with no lease dialer
   returns 502 `no outbound proxy configured; refusing direct egress`, no burn,
   and logs `endpoint`/`lease_source`. `EGRESS_MODE=tun` is explicit for CLI/TUN.
-- **Trace verification (T34):** `WARP_VERIFY_TRACE=true` checks Cloudflare
-  `cdn-cgi/trace` through the new lease (`warp=on`, IP changed). Failure is a
-  retryable rotation error (R13), not a burn, and records no verified trace.
+- **Trace verification (T34):** `WARP_VERIFY_TRACE=true` enables the opt-in
+  rotation-time Cloudflare `cdn-cgi/trace` exception (R14) after wrapper
+  rotation; details are in the [upstream contract](./upstream-contract.md#trace-verification-r14-exception).
 - **Failure cooldown (T35/R22):** configurable with
-  `ROTATE_ON_FAILURE_COOLDOWN` (default `300`); manual/reactive triggers during
-  cooldown map to 409 `rotation_conflict` and burn nothing.
-- **Model discovery (T36):** worker polls `MODEL_DISCOVERY_URL` (default
-  `OPENCODE_MODELS_URL`) every `MODEL_DISCOVERY_INTERVAL_SECONDS` through lease
-  routing; proxy mode with nil dialer skips with warning and never fetches
-  directly. Cache rows live in `model_catalog`; `/v1/models` falls back to
-  upstream pass-through when disabled, empty, or fetch fails.
+  `ROTATE_ON_FAILURE_COOLDOWN` (default `300`); gateway requests during cooldown
+  use the current lease when available or return 503, manual rotation requests
+  return 409 `rotation_conflict`, and nothing is burned.
+- **Model discovery (T36):** periodic cache population of `model_catalog`;
+  contract, cache serving, `/v1/models/{id}` cache-miss pass-through, and
+  disable/empty fallbacks are in the [upstream contract](./upstream-contract.md#model-list).
 - **Diagnostics/usage panels (T33/T37):** dashboard polls `/health/egress` and
   `/health/ready` every 5s and refreshes on SSE `ip.activated`; host IP comes
   from `window.location.hostname`, egress IP from `/health/egress.active_ip`.

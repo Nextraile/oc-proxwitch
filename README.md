@@ -90,6 +90,7 @@ flat logs: `logs/backend/{api,gateway,rotation}.log`, `logs/frontend.log`.
 | `make warp-build` | Clone pinned wrapper tag, verify SHA, build local image |
 | `make warp-status` | Call wrapper `/_status` on host `WARP_PROXY_PORT` |
 | `make warp-rotate` | POST wrapper `/_rotate` (optional bearer token) |
+| `make recycle-check` | Inspect/remove the experimental recycle flag (local or Compose) |
 
 Optional frontend E2E: `cd frontend && npx playwright test` (Playwright Chromium
 required; see Troubleshooting). `make check-docs` checks every `.env.example`
