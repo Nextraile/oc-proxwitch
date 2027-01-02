@@ -195,4 +195,74 @@ describe('burn store', () => {
     expect(get(store).error).toBe('purge failed');
     store.destroy();
   });
+
+  test('background refresh preserves data on failure and discards event-stale snapshots', async () => {
+    const eventStore = writable<ServerEvent | null>(null);
+    let resolveSecond!: (document: BurnedIPListDocument) => void;
+    const listBurnedIPs = vi
+      .fn<() => Promise<BurnedIPListDocument>>()
+      .mockResolvedValueOnce(burnDocument())
+      .mockImplementationOnce(
+        () =>
+          new Promise<BurnedIPListDocument>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const store = createBurnStore({
+      api: { listBurnedIPs, purgeBurnedIP: vi.fn(), purgeBurnedIPs: vi.fn() },
+      events: eventStore,
+    });
+    await store.refresh();
+
+    const pending = store.refresh({ background: true });
+    expect(get(store).loading).toBe(false);
+    expect(get(store).items).toHaveLength(2);
+
+    eventStore.set({ name: 'ip.purged', data: { ip: '203.0.113.10', source: 'manual' } });
+    resolveSecond(burnDocument());
+    await pending;
+
+    expect(get(store).items.map((item) => item.ip)).toEqual(['203.0.113.20']);
+    expect(get(store).loading).toBe(false);
+
+    listBurnedIPs.mockRejectedValueOnce(new Error('burn down'));
+    await store.refresh({ background: true });
+    expect(get(store).items.map((item) => item.ip)).toEqual(['203.0.113.20']);
+    expect(get(store).loading).toBe(false);
+    expect(get(store).error).toBe('burn down');
+    store.destroy();
+  });
+
+  test('ignores superseded refresh responses and keeps the TTL ticker running', async () => {
+    const resolvers: Array<(document: BurnedIPListDocument) => void> = [];
+    const listBurnedIPs = vi.fn(
+      () =>
+        new Promise<BurnedIPListDocument>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const store = createBurnStore({
+      api: { listBurnedIPs, purgeBurnedIP: vi.fn(), purgeBurnedIPs: vi.fn() },
+      events: writable<ServerEvent | null>(null),
+    });
+
+    const first = store.refresh();
+    const second = store.refresh();
+    const newer = burnDocument();
+    newer.data = newer.data.filter((entry) => entry.id === '203.0.113.20');
+    resolvers[1](newer);
+    await second;
+    resolvers[0](burnDocument());
+    await first;
+
+    expect(get(store).items.map((item) => [item.ip, item.remainingTtlSeconds])).toEqual([
+      ['203.0.113.20', 10],
+    ]);
+    vi.advanceTimersByTime(1000);
+    expect(get(store).items.map((item) => [item.ip, item.remainingTtlSeconds])).toEqual([
+      ['203.0.113.20', 9],
+    ]);
+    expect(vi.getTimerCount()).toBe(1);
+    store.destroy();
+  });
 });

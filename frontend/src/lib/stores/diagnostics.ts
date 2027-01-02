@@ -29,8 +29,12 @@ export interface DiagnosticsStoreDeps {
   pollIntervalMs?: number;
 }
 
+export interface RefreshOptions {
+  background?: boolean;
+}
+
 export type DiagnosticsStore = Writable<DiagnosticsState> & {
-  refresh(): Promise<void>;
+  refresh(options?: RefreshOptions): Promise<void>;
   load(): Promise<void>;
   start(): void;
   stop(): void;
@@ -98,6 +102,8 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let destroyed = false;
+  let requestSeq = 0;
+  let eventRevision = 0;
 
   async function requestHealth<T>(path: string): Promise<HealthResponse<T>> {
     const response = await fetchImpl(`${baseUrl}${path}`, {
@@ -110,14 +116,19 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
     return { httpStatus: response.status, body };
   }
 
-  async function refresh(): Promise<void> {
-    store.update((state) => ({ ...state, loading: true, error: null }));
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    const background = options.background === true;
+    const seq = ++requestSeq;
+    const startedAtRevision = eventRevision;
+    if (!background) {
+      store.update((state) => ({ ...state, loading: true, error: null }));
+    }
     const [egressResult, readyResult, statusResult] = await Promise.allSettled([
       requestHealth<EgressHealthBody>('/health/egress'),
       requestHealth<ReadyHealthBody>('/health/ready'),
       client.getStatus(),
     ]);
-    if (destroyed) {
+    if (destroyed || seq !== requestSeq) {
       return;
     }
 
@@ -150,7 +161,6 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
             : 0;
       } else {
         recordError(egressResult.reason);
-        next.egressStatus = 'unknown';
       }
 
       if (readyResult.status === 'fulfilled') {
@@ -161,18 +171,19 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
         next.tunnel = Boolean(body.tunnel);
       } else {
         recordError(readyResult.reason);
-        next.readiness = 'unknown';
-        next.ready = false;
-        next.tunnel = false;
       }
 
-      if (egressDirect !== null || readyDirect !== null) {
+      if (egressResult.status === 'fulfilled' && readyResult.status === 'fulfilled') {
         next.directEgress = Boolean(egressDirect) || Boolean(readyDirect);
+      } else if (egressDirect !== null || readyDirect !== null) {
+        next.directEgress = state.directEgress || Boolean(egressDirect) || Boolean(readyDirect);
       }
 
       if (statusResult.status === 'fulfilled') {
         const document: StatusDocument = statusResult.value;
-        next.searching = Boolean(document.data.attributes?.searching);
+        if (eventRevision === startedAtRevision) {
+          next.searching = Boolean(document.data.attributes?.searching);
+        }
       } else {
         recordError(statusResult.reason);
       }
@@ -183,10 +194,24 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
   }
 
   const unsubscribe = eventStream.subscribe((event) => {
-    if (destroyed || event?.name !== 'ip.activated') {
+    if (destroyed || !event) {
       return;
     }
-    void refresh();
+    switch (event.name) {
+      case 'rotation.started':
+      case 'rotation.attempt':
+        eventRevision += 1;
+        store.update((state) => ({ ...state, searching: true }));
+        break;
+      case 'rotation.succeeded':
+      case 'rotation.failed':
+      case 'ip.activated':
+        eventRevision += 1;
+        void refresh({ background: true });
+        break;
+      default:
+        break;
+    }
   });
 
   function start(): void {
@@ -194,7 +219,7 @@ export function createDiagnosticsStore(deps: DiagnosticsStoreDeps = {}): Diagnos
       return;
     }
     timer = setInterval(() => {
-      void refresh();
+      void refresh({ background: true });
     }, pollIntervalMs);
   }
 

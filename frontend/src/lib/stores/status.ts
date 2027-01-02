@@ -20,8 +20,12 @@ export interface StatusStoreDeps {
   events?: Readable<ServerEvent | null>;
 }
 
+export interface RefreshOptions {
+  background?: boolean;
+}
+
 export type StatusStore = Writable<StatusState> & {
-  refresh(): Promise<void>;
+  refresh(options?: RefreshOptions): Promise<void>;
   load(): Promise<void>;
   destroy(): void;
 };
@@ -40,18 +44,67 @@ export function createStatusStore(deps: StatusStoreDeps = {}): StatusStore {
   const client = deps.api ?? api;
   const eventStream = deps.events ?? events;
   const store = writable<StatusState>({ ...initialState });
+  let requestSeq = 0;
+  let eventRevision = 0;
 
   const unsubscribe = eventStream.subscribe((event) => {
-    if (event?.name !== 'ip.activated') {
+    if (!event) {
       return;
     }
-    store.update((state) => ({ ...state, activeIp: event.data.ip }));
+    switch (event.name) {
+      case 'ip.activated':
+        eventRevision += 1;
+        store.update((state) => ({ ...state, activeIp: event.data.ip }));
+        break;
+      case 'rotation.started':
+      case 'rotation.attempt':
+        eventRevision += 1;
+        store.update((state) => ({
+          ...state,
+          searching: true,
+          currentRotationId: event.data.id,
+        }));
+        break;
+      case 'rotation.succeeded':
+        eventRevision += 1;
+        store.update((state) => ({
+          ...state,
+          searching: false,
+          currentRotationId: null,
+          activeIp: event.data['new-ip'],
+        }));
+        break;
+      case 'rotation.failed':
+        eventRevision += 1;
+        store.update((state) => ({
+          ...state,
+          searching: false,
+          currentRotationId: null,
+        }));
+        break;
+      default:
+        break;
+    }
   });
 
-  async function refresh(): Promise<void> {
-    store.update((state) => ({ ...state, loading: true, error: null }));
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    const background = options.background === true;
+    const seq = ++requestSeq;
+    const startedAtRevision = eventRevision;
+    if (!background) {
+      store.update((state) => ({ ...state, loading: true, error: null }));
+    }
     try {
       const document = await client.getStatus();
+      if (seq !== requestSeq) {
+        return;
+      }
+      if (eventRevision !== startedAtRevision) {
+        if (!background) {
+          store.update((state) => ({ ...state, loading: false }));
+        }
+        return;
+      }
       const attributes = document.data.attributes;
       store.update((state) => ({
         ...state,
@@ -64,7 +117,14 @@ export function createStatusStore(deps: StatusStoreDeps = {}): StatusStore {
         error: null,
       }));
     } catch (error) {
-      store.update((state) => ({ ...state, loading: false, error: errorMessage(error) }));
+      if (seq !== requestSeq) {
+        return;
+      }
+      store.update((state) => ({
+        ...state,
+        loading: false,
+        error: errorMessage(error),
+      }));
     }
   }
 
