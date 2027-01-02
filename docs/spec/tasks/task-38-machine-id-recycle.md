@@ -6,7 +6,7 @@
 ## Deliverables
 
 - Add `backend/internal/rotation/recycle.go` (`Recycler` threshold, flag path, `RecordSuccess`, idle wait, command, shutdown callback); add `EngineOptions.OnRotationSucceeded` hook and reuse `ActiveStreams` in `rotation/engine.go`.
-- Add `inFlight atomic.Int32` to `backend/internal/gateway/gateway.go`, incremented at the start of `ServeHTTP` and decremented via `defer` on every return (including panics), with `InFlight() int32`.
+- Add `inFlight` atomic counter to `backend/internal/gateway/gateway.go`, incremented at the start of `ServeHTTP` and decremented via `defer` on every return (including panics), with `InFlight() int32`.
 - Add config defaults in `backend/internal/config/config.go` and `.env.example`: `AUTO_RECYCLE_ENABLED=false` (opt-in), `AUTO_RECYCLE_THRESHOLD=50`, `AUTO_RECYCLE_COMMAND=""`; wire recycler in `backend/cmd/rotator/main.go` with gateway and idle closure `engine.ActiveStreams()==0 && gateway.InFlight()==0 && engine.CurrentRotationID()==""`, graceful shutdown via cancel.
 - Callback ordering: in engine `run`, call `e.finish(j, rot)` (clears `e.active`/`CurrentRotationID` and closes job done) before invoking `OnRotationSucceeded`, and only on success; callback is non-blocking (`RecordSuccess` signals recycler), so idle observation sees no active rotation and cannot deadlock.
 - Recycle mechanism: do not kill the process inside SSE handling. Atomically write `filepath.Join(filepath.Dir(cfg.DBPath), ".recycle_requested")` and exit cleanly only when idle; if `AUTO_RECYCLE_COMMAND` is set, run `exec.CommandContext(ctx, "sh", "-c", command)` before shutdown.

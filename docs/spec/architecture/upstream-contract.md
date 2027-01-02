@@ -35,7 +35,7 @@ See [Live verification](#live-verification) for the `-tags live` procedure and r
 | `/metrics` | `GET` | Local metrics (JSON or Prometheus by `Accept`) |
 | `/dashboard`, `/dashboard/stats` | `GET` | Local dashboard/JSON |
 
-Auth: incoming client credentials are never forwarded. Upstream authentication uses `Authorization: Bearer public`; `/v1/messages` additionally sends `x-api-key: public`. Model catalog requests use `Authorization: Bearer public`.
+Auth: incoming client credentials are never forwarded. Upstream authentication uses `Authorization: Bearer public`; `/v1/messages` additionally sends `x-api-key: public`.
 
 Request bodies are capped at `MAX_BODY_BYTES = 2_000_000`; larger bodies return `413`.
 
