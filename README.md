@@ -159,17 +159,17 @@ default it to `http://localhost:${ROTATOR_PORT}` unless set).
 
 ## API and dashboard
 
-The dashboard (`FRONTEND_PORT`, default `5173`) shows active IP, burn list with
-TTL countdown, recent rotations, rotate/purge actions, diagnostics (host IP from
-`window.location.hostname`, egress IP/source/age, tunnel state, direct-egress
-alert), and usage (today totals, per-model breakdown, recent tok/s). The HTTP
-contract is [`api/openapi.yaml`](api/openapi.yaml); endpoints include
+The dashboard (`FRONTEND_PORT`, default `5173`) updates without manual refresh:
+SSE drives live events, background polling/resync covers the rest (15s with SSE
+open, 5s fallback; reconnect resync; paused hidden). Panels show active IP,
+burn list with TTL countdown, recent rotations, rotate/purge actions,
+diagnostics (host IP from `window.location.hostname`, egress IP/source/age,
+tunnel state, direct-egress alert), usage (today totals, per-model breakdown,
+recent tok/s). Contract: [`api/openapi.yaml`](api/openapi.yaml); endpoints:
 `/api/v1/status`, `/api/v1/burned-ips`, `/api/v1/rotations`, `/api/v1/events`
-(SSE), `/metrics`, and `/health`. Operational `/health/egress`, `/health/ready`,
-and `/usage` are outside the OpenAPI validator: health returns 503 when
-degraded/not ready; `/usage` is best-effort token usage JSON.
-`WARP_VERIFY_TRACE=true` is the narrow opt-in rotation-time trace exception to
-R14; standalone health checks and OpenCode probes remain prohibited.
+(SSE), `/metrics`, `/health`, plus non-OpenAPI `/health/egress`, `/health/ready`,
+`/usage` (health 503 when degraded/not ready; usage best-effort JSON).
+`WARP_VERIFY_TRACE=true` is the narrow opt-in R14 trace exception; standalone health checks and OpenCode probes remain prohibited.
 
 ## Architecture and docs
 

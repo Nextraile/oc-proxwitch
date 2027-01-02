@@ -53,6 +53,7 @@ Executable work items for AI agents, one file per task.
 | [task-37-token-usage.md](./task-37-token-usage.md) | Token usage metrics and panel | nothing |
 | [task-38-machine-id-recycle.md](./task-38-machine-id-recycle.md) | Experimental machine-id recycle | nothing |
 | [task-39-docs-sweep.md](./task-39-docs-sweep.md) | Docs sweep | Tasks 30–38 |
+| [task-40-async-dashboard-redesign.md](./task-40-async-dashboard-redesign.md) | Async dashboard redesign | Tasks 33, 37 |
 
 ## Task ordering summary
 
@@ -64,12 +65,13 @@ Task 4 + Task 5 → Task 17 → Task 18 → Task 19 → Task 20 → Task 21 → 
 {23,24,25,26} → 27 → 28 → 29
 {30,31,32,33,34,35,36,37,38} → 39
 32 → 33
+33 + 37 → 40
 ```
 
 Tasks 10–14 (frontend) can run in parallel with Tasks 2–9 (backend) after Task 0 and Task 7 are done.
 Tasks 17–22 add the gateway data plane; Task 18 also depends on Task 6 (metrics).
 Tasks 23–26 are parallel; Task 27 depends on Task 26 or a manual proxy, Task 28 depends on Task 27, and Task 29 depends on Tasks 23–28.
-Tasks 30–38 are independent except Task 33 depends on Task 32; Task 37's frontend panel follows its backend work; Task 38 runs after T30/T37 gateway/engine tracking; all feed Task 39.
+Tasks 30–38 are independent except Task 33 depends on Task 32; Task 37's frontend panel follows its backend work; Task 38 runs after T30/T37 gateway/engine tracking; all feed Task 39. Task 40 builds on the Task 33 and Task 37 panels.
 
 *End of task list.*
 
