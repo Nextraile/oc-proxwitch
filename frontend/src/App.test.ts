@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import App from './App.svelte';
 import { defaultEventStream } from './lib/sse/events';
 import { burnedIPs } from './lib/stores/burn';
+import { diagnostics } from './lib/stores/diagnostics';
 import { rotations } from './lib/stores/rotations';
 import { status } from './lib/stores/status';
 
@@ -15,6 +16,9 @@ describe('App', () => {
     vi.spyOn(status, 'refresh').mockResolvedValue(undefined);
     vi.spyOn(burnedIPs, 'refresh').mockResolvedValue(undefined);
     vi.spyOn(rotations, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(diagnostics, 'refresh').mockResolvedValue(undefined);
+    vi.spyOn(diagnostics, 'start').mockImplementation(() => undefined);
+    vi.spyOn(diagnostics, 'stop').mockImplementation(() => undefined);
     vi.spyOn(defaultEventStream, 'connect').mockReturnValue(() => undefined);
 
     render(App);
@@ -23,5 +27,6 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Gateway status' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Burned IPs' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Recent rotations' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Diagnostics' })).toBeInTheDocument();
   });
 });

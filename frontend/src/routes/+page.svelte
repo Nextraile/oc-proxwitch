@@ -1,17 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import BurnTable from '../lib/components/BurnTable.svelte';
+  import Diagnostics from '../lib/components/Diagnostics.svelte';
   import RotationList from '../lib/components/RotationList.svelte';
   import StatusCard from '../lib/components/StatusCard.svelte';
   import { defaultEventStream } from '../lib/sse/events';
   import { burnedIPs } from '../lib/stores/burn';
+  import { diagnostics } from '../lib/stores/diagnostics';
   import { rotations } from '../lib/stores/rotations';
   import { status } from '../lib/stores/status';
 
-  let backendIssue = $derived(Boolean($status.error || $burnedIPs.error || $rotations.error));
+  let backendIssue = $derived(
+    Boolean($status.error || $burnedIPs.error || $rotations.error || $diagnostics.error),
+  );
 
   async function refreshAll(): Promise<void> {
-    await Promise.all([status.refresh(), burnedIPs.refresh(), rotations.refresh()]);
+    await Promise.all([
+      status.refresh(),
+      burnedIPs.refresh(),
+      rotations.refresh(),
+      diagnostics.refresh(),
+    ]);
   }
 
   onMount(() => {
@@ -41,6 +50,7 @@
     <StatusCard />
     <BurnTable />
     <RotationList />
+    <Diagnostics />
   </main>
 </div>
 
